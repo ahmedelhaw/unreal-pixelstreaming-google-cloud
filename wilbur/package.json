@@ -1,0 +1,16 @@
+{
+  "name": "streampixel-wilbur-gateway",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloud Run single-port gateway, private VPC streamer bridge, and Arcade Cards UI for Epic Wilbur Pixel Streaming Signalling Server.",
+  "scripts": {
+    "start": "node gateway.mjs"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.23.0"
+  }
+}

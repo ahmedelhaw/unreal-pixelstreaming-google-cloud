@@ -1,0 +1,72 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is git-ignored.
+
+project_id = "my-gcp-project-id"
+
+# Mumbai is the default (asia-south1 / asia-south1-c).
+# region = "asia-south1"
+# zone   = "asia-south1-c"
+
+# ---------------------------------------------------------------------------
+# Cloud Run IAP Authentication (restrict to @google.com and/or specific emails)
+# ---------------------------------------------------------------------------
+allowed_domains = ["google.com"]
+allowed_emails  = [
+  # "partner@example.com",
+]
+# allowed_groups = ["pixelstreaming-viewers@google.com"]
+
+portal_title = "Pixel Streaming Arcade"
+
+# ---------------------------------------------------------------------------
+# Network / Admin Access
+# ---------------------------------------------------------------------------
+# Optional office/home public IP(s) for direct RDP/SSH. Leave [] to use IAP only.
+admin_cidrs = ["203.0.113.10/32"]
+
+# Optional: restrict WebRTC UDP & TURN media strictly to specific viewer CIDRs.
+# webrtc_source_ranges = ["203.0.113.10/32"]
+
+# ---------------------------------------------------------------------------
+# Unreal Engine Game Builds (stored in Google Cloud Storage)
+# ---------------------------------------------------------------------------
+unreal_builds_bucket     = "unreal-pixelstreaming"
+manage_builds_bucket_iam = true
+
+# Games shown as cards in the Arcade UI. The entry with default = true launches
+# automatically on GPU VM boot; other games can be launched on demand from the UI.
+games = [
+  {
+    id          = "unreal-demo"
+    title       = "Unreal Showcase"
+    subtitle    = "Real-Time UE5 Pixel Streaming"
+    description = "Interactive Unreal Engine 5 showcase rendered on NVIDIA RTX PRO 6000 and streamed via WebRTC."
+    genre       = "Showcase"
+    tags        = ["Unreal Engine 5", "RTX PRO 6000", "AV1"]
+    theme       = "cyber"
+    gcs_object  = "packages/unrealapp.zip"
+    resolution  = "1920x1080"
+    codec       = "AV1"
+    extra_args  = "-MaxFPS=60 -PixelStreamingWebRTCFps=60 -ExecCmds=\"t.MaxFPS 60\""
+    default     = true
+  },
+  # Add more GCS-packaged Unreal builds here to appear as cards:
+  # {
+  #   id          = "archviz-villa"
+  #   title       = "Architectural Villa"
+  #   subtitle    = "Lumen + Nanite Walkthrough"
+  #   description = "Photorealistic real-time architectural visualization with interactive lighting controls."
+  #   genre       = "ArchViz"
+  #   tags        = ["Lumen", "Nanite", "4K"]
+  #   theme       = "emerald"
+  #   gcs_object  = "packages/archviz-villa.zip"
+  #   resolution  = "2560x1440"
+  #   codec       = "AV1"
+  # }
+]
+
+# ---------------------------------------------------------------------------
+# GPU VM Options (NVIDIA RTX PRO 6000 vWS enabled by default; no Local SSDs)
+# ---------------------------------------------------------------------------
+# gpu_vws               = true
+# windows_image         = "windows-cloud/windows-2025" # or windows-cloud/windows-2022
+# gpu_vm_desired_status = "TERMINATED"                 # stop GPU billing without destroying

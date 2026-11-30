@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Stream 3D Worlds</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Roboto+Flex:wght@400;500;600;700&amp;display=swap" />
+  <link rel="stylesheet" href="/portal/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand" aria-label="Google Cloud and Unreal Engine - Stream 3D Worlds">
+        <div class="brand-logos">
+          <img
+            src="/portal/assets/google-cloud-logo.svg"
+            alt="Google Cloud"
+            class="brand-logo brand-logo--gcp"
+          />
+          <span class="brand-divider" aria-hidden="true"></span>
+          <img
+            src="/portal/assets/unreal-engine-logo.png"
+            alt="Unreal Engine"
+            class="brand-logo brand-logo--unreal"
+          />
+        </div>
+        <span class="brand-divider brand-divider--title" aria-hidden="true"></span>
+        <h1 id="portal-title" class="brand-title">Stream 3D Worlds</h1>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div id="gpu-pill" class="status-pill status-pill--muted" title="GPU Compute Node Status">
+        <span class="dot"></span>
+        <span id="gpu-pill-text">Checking GPU...</span>
+      </div>
+
+      <button id="refresh-btn" class="icon-btn" title="Refresh experience status" aria-label="Refresh">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+          <polyline points="23 4 23 10 17 10"></polyline>
+          <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+        </svg>
+      </button>
+
+      <a id="admin-link" href="/admin" class="admin-nav-btn hidden" title="Admin Console (restricted)">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+        </svg>
+        Admin
+      </a>
+
+      <div id="user-badge" class="user-badge" title="Authenticated via Google Cloud IAP">
+        <span id="user-avatar" class="user-avatar">U</span>
+        <span id="user-email" class="user-email">Loading...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="status-banner" class="banner hidden" role="status" aria-live="polite">
+      <div class="banner-content">
+        <div class="spinner" id="banner-spinner"></div>
+        <div>
+          <strong id="banner-title">Launching experience...</strong>
+          <p id="banner-message"></p>
+        </div>
+      </div>
+      <button id="banner-action" class="btn btn-primary hidden">Play Now</button>
+    </section>
+
+    <section id="region-panel" class="region-panel" aria-label="Streaming region selector">
+      <div class="region-panel-header">
+        <div class="region-panel-title-wrap">
+          <svg class="region-globe-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="2" y1="12" x2="22" y2="12"></line>
+            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+          </svg>
+          <div>
+            <div class="region-heading-row">
+              <span class="region-heading">Streaming Region</span>
+              <span id="region-best-summary" class="region-best-summary">Measuring ping across regions...</span>
+            </div>
+          </div>
+        </div>
+        <div class="region-panel-actions">
+          <button id="region-best-btn" class="region-action-btn" type="button" title="Jump to lowest-latency available region">
+            Best Available
+          </button>
+          <button id="region-retest-btn" class="region-action-btn" type="button" title="Re-measure latency to all regions">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+            </svg>
+            Re-test Ping
+          </button>
+        </div>
+      </div>
+
+      <div id="region-grid" class="region-grid" role="tablist" aria-label="Select streaming region"></div>
+
+      <div id="pool-strip" class="pool-strip hidden" aria-label="GPU rendering pools in active region"></div>
+    </section>
+
+    <section class="library-header">
+      <div>
+        <h2 class="section-title">Experience Library</h2>
+        <p id="library-subtitle" class="section-subtitle">
+          Select an Unreal Engine experience to stream instantly in your browser.
+        </p>
+      </div>
+
+      <div class="controls">
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input id="search-input" type="search" placeholder="Search experiences, genres, tags..." autocomplete="off" />
+        </div>
+      </div>
+    </section>
+
+    <div id="filter-bar" class="filter-bar" role="tablist" aria-label="Filter experiences">
+      <button class="chip active" data-filter="all">All Experiences</button>
+      <button class="chip" data-filter="live">Live Now</button>
+      <button class="chip" data-filter="available">Ready in GCS</button>
+    </div>
+
+    <section id="experiences-grid" class="experiences-grid" aria-label="Available Experiences"></section>
+
+    <section id="empty-state" class="empty-state hidden">
+      <div class="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5">
+          <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+          <polyline points="2 17 12 22 22 17"></polyline>
+          <polyline points="2 12 12 17 22 12"></polyline>
+        </svg>
+      </div>
+      <h3 id="empty-title">No matching experiences found</h3>
+      <p id="empty-reason">Try clearing your search filter or check that your GPU VM is running.</p>
+      <button id="empty-action-btn" class="btn btn-secondary empty-action-btn hidden" type="button">
+        Switch to APAC &middot; Mumbai
+      </button>
+    </section>
+  </main>
+
+  <div id="player-overlay" class="player-overlay hidden" aria-hidden="true">
+    <div id="player-hud" class="player-hud">
+      <div class="hud-left">
+        <button id="back-btn" class="hud-btn hud-btn--back">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="19" y1="12" x2="5" y2="12"></line>
+            <polyline points="12 19 5 12 12 5"></polyline>
+          </svg>
+          Library
+        </button>
+        <div class="hud-meta">
+          <span class="dot dot--live"></span>
+          <strong id="hud-experience-title">Experience</strong>
+          <span id="hud-experience-specs" class="hud-specs"></span>
+          <div id="hud-signal" class="hud-signal hud-signal--muted" title="Signal: Connecting..." aria-label="Stream signal strength">
+            <svg class="hud-signal-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+              <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+              <circle cx="12" cy="19.5" r="1" fill="currentColor" stroke="none"></circle>
+            </svg>
+            <div class="hud-signal-track" aria-hidden="true">
+              <div id="hud-signal-fill" class="hud-signal-fill"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-right">
+        <button id="hud-mouse-btn" class="hud-btn" title="Toggle Hovering Mouse (UI/text inputs) vs Locked Mouse (FPS camera)">Mouse: Hover</button>
+        <button id="hud-settings-btn" class="hud-btn" title="Stream settings (codec, streamer, resolution, input)">Settings</button>
+        <button id="hud-stats-btn" class="hud-btn" title="WebRTC stream stats and latency">Stats</button>
+        <button id="hud-reload-btn" class="hud-btn" title="Reconnect stream">Reconnect</button>
+        <button id="hud-fullscreen-btn" class="hud-btn" title="Toggle fullscreen">Fullscreen</button>
+        <a id="hud-direct-link" class="hud-btn" target="_blank" rel="noopener" title="Open native player in new tab">Pop out</a>
+        <button id="hud-toggle-btn" class="hud-btn" title="Hide toolbar (press Esc to restore)">Hide HUD</button>
+      </div>
+    </div>
+
+    <button id="hud-restore-btn" class="hud-restore hidden" title="Show toolbar">
+      Show Controls
+    </button>
+
+    <iframe
+      id="player-frame"
+      class="player-frame"
+      title="Unreal Pixel Streaming Player"
+      allow="autoplay; fullscreen; gamepad; clipboard-read; clipboard-write; microphone; pointer-lock"
+      allowfullscreen
+    ></iframe>
+  </div>
+
+  <div id="toast" class="toast hidden" role="alert"></div>
+
+  <script type="module" src="/portal/app.js"></script>
+</body>
+</html>

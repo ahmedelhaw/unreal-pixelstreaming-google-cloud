@@ -1,0 +1,25 @@
+# Builds and pushes the Wilbur + Arcade Cards UI container to Artifact Registry.
+# Usage:
+#   gcloud builds submit wilbur --config wilbur/cloudbuild.yaml \
+#     --substitutions=_IMAGE_URI="asia-south1-docker.pkg.dev/PROJECT/pixelstreaming-wilbur/wilbur:latest",_UE_BRANCH="UE5.8"
+
+substitutions:
+  _IMAGE_URI: ""
+  _UE_BRANCH: "UE5.8"
+
+steps:
+  - name: "gcr.io/cloud-builders/docker"
+    args:
+      - "build"
+      - "--build-arg"
+      - "UE_BRANCH=${_UE_BRANCH}"
+      - "-t"
+      - "${_IMAGE_URI}"
+      - "."
+
+images:
+  - "${_IMAGE_URI}"
+
+options:
+  machineType: "E2_HIGHCPU_8"
+  logging: CLOUD_LOGGING_ONLY

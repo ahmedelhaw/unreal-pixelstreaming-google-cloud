@@ -1,0 +1,101 @@
+#!/bin/bash
+# ---------------------------------------------------------------------------
+# Dedicated Coturn STUN/TURN Relay VM startup script (Container-Optimized OS).
+# Rendered by Terraform from scripts/turn-startup.sh.tftpl and run on every
+# boot. Fetches the TURN shared secret from Secret Manager at runtime (never
+# stored in instance metadata or container CLI arguments).
+# ---------------------------------------------------------------------------
+set -euo pipefail
+
+MD="http://metadata.google.internal/computeMetadata/v1"
+H="Metadata-Flavor: Google"
+
+INT_IP=$(curl -sf -H "$H" "$MD/instance/network-interfaces/0/ip")
+EXT_IP=$(curl -sf -H "$H" "$MD/instance/network-interfaces/0/access-configs/0/external-ip")
+if [ -z "$INT_IP" ] || [ -z "$EXT_IP" ]; then
+  echo "FATAL: could not read VM internal/external IP from metadata server" >&2
+  exit 1
+fi
+echo "pixelstreaming turn VM: internal=$INT_IP external=$EXT_IP"
+
+# 1. Host firewall: COS defaults to INPUT DROP (only :22 open).
+#    Open strictly STUN/TURN control (:3478) and UDP media relay ports.
+for rule in \
+  "-p tcp --dport 3478" \
+  "-p udp --dport 3478" \
+  "-p udp --dport ${relay_min_port}:${relay_max_port}"; do
+  iptables -w -C INPUT $rule -j ACCEPT 2>/dev/null || iptables -w -I INPUT 1 $rule -j ACCEPT
+done
+
+# 2. Fetch shared HMAC-SHA1 TURN secret from Secret Manager via VM service account.
+ACCESS_TOKEN=$(curl -sf -H "$H" "$MD/instance/service-accounts/default/token" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+if [ -z "$ACCESS_TOKEN" ]; then
+  echo "FATAL: could not obtain access token from GCE metadata server" >&2
+  exit 1
+fi
+
+SECRET_B64=$(curl -sf \
+  -H "Authorization: Bearer $ACCESS_TOKEN" \
+  "https://secretmanager.googleapis.com/v1/${turn_secret_ref}:access" \
+  | sed -n 's/.*"data":[[:space:]]*"\([^"]*\)".*/\1/p')
+
+TURN_SECRET=$(printf '%s' "$SECRET_B64" | base64 -d)
+if [ -z "$TURN_SECRET" ]; then
+  echo "FATAL: failed to retrieve TURN shared secret from Secret Manager (${turn_secret_ref})" >&2
+  exit 1
+fi
+
+# 3. Write hardened coturn configuration (chmod 600, ephemeral HMAC-SHA1 auth).
+CONF_DIR=/var/lib/pixelstreaming
+mkdir -p "$CONF_DIR"
+chmod 700 "$CONF_DIR"
+
+umask 077
+cat > "$CONF_DIR/turnserver.conf" <<EOF
+no-cli
+fingerprint
+use-auth-secret
+static-auth-secret=$TURN_SECRET
+realm=${turn_realm}
+listening-ip=0.0.0.0
+listening-port=3478
+no-tls
+min-port=${relay_min_port}
+max-port=${relay_max_port}
+external-ip=$EXT_IP/$INT_IP
+no-multicast-peers
+denied-peer-ip=0.0.0.0-0.255.255.255
+denied-peer-ip=10.0.0.0-10.255.255.255
+denied-peer-ip=100.64.0.0-100.127.255.255
+denied-peer-ip=127.0.0.0-127.255.255.255
+denied-peer-ip=169.254.0.0-169.254.255.255
+denied-peer-ip=172.16.0.0-172.31.255.255
+denied-peer-ip=192.168.0.0-192.168.255.255
+denied-peer-ip=::1-::1
+denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+user-quota=32
+total-quota=500
+log-file=stdout
+EOF
+chmod 600 "$CONF_DIR/turnserver.conf"
+unset TURN_SECRET SECRET_B64 ACCESS_TOKEN
+
+# 4. Launch Coturn 4.19.x container (legacy DTLS disable flag omitted for 4.19+ compatibility).
+docker rm -f coturn 2>/dev/null || true
+docker pull ${coturn_image}
+docker run -d --name coturn --restart=always --network=host \
+  --log-opt max-size=50m --log-opt max-file=3 \
+  -v "$CONF_DIR/turnserver.conf:/etc/coturn/turnserver.conf:ro" \
+  ${coturn_image} \
+  -c /etc/coturn/turnserver.conf
+
+sleep 2
+RUNNING=$(docker inspect -f '{{.State.Running}}' coturn 2>/dev/null || echo "false")
+if [ "$RUNNING" != "true" ]; then
+  echo "FATAL: coturn container failed to start" >&2
+  docker logs --tail 50 coturn >&2 || true
+  exit 1
+fi
+
+echo "pixelstreaming turn VM: coturn running on $EXT_IP:3478 (relay ${relay_min_port}-${relay_max_port}/udp)"
