@@ -6,67 +6,109 @@ project_id = "my-gcp-project-id"
 # region = "asia-south1"
 # zone   = "asia-south1-c"
 
-# ---------------------------------------------------------------------------
-# Cloud Run IAP Authentication (restrict to @google.com and/or specific emails)
-# ---------------------------------------------------------------------------
-allowed_domains = ["google.com"]
-allowed_emails  = [
-  # "partner@example.com",
-]
-# allowed_groups = ["pixelstreaming-viewers@google.com"]
+# Cloud Run access mode:
+#   false = Google Cloud Direct IAP (restricted to allowed_domains / allowed_emails / allowed_groups)
+#   true  = Public unauthenticated access (opens Cloud Run + WebRTC/TURN firewalls; /admin uses Secret Manager token)
+allow_public_access = true
 
-portal_title = "Pixel Streaming Arcade"
+# Cloud Run Direct IAP access: optional Workspace domains, individual emails, or groups.
+allowed_domains = []
+allowed_emails  = ["admin@example.com"]
+# allowed_groups = ["pixelstreaming-viewers@example.com"]
 
-# ---------------------------------------------------------------------------
-# Network / Admin Access
-# ---------------------------------------------------------------------------
-# Optional office/home public IP(s) for direct RDP/SSH. Leave [] to use IAP only.
-admin_cidrs = ["203.0.113.10/32"]
+# Admin-only /admin telemetry & fleet subpage (enforced server-side via IAP identity or admin token).
+admin_emails = ["admin@example.com"]
 
-# Optional: restrict WebRTC UDP & TURN media strictly to specific viewer CIDRs.
-# webrtc_source_ranges = ["203.0.113.10/32"]
+portal_title = "Stream 3D Worlds"
 
-# ---------------------------------------------------------------------------
-# Unreal Engine Game Builds (stored in Google Cloud Storage)
-# ---------------------------------------------------------------------------
+# Direct RDP/SSH + WebRTC media restriction (replace with your public IP/CIDR or expand as needed for viewers).
+admin_cidrs          = ["203.0.113.10/32"]
+webrtc_source_ranges = ["203.0.113.10/32"]
+
+# Unreal Engine builds hosted in Google Cloud Storage.
+# Each experience's `gcs_object` auto-detects folder prefixes (synced via `gcloud storage rsync`)
+# vs `.zip` archives (downloaded and extracted atomically).
 unreal_builds_bucket     = "unreal-pixelstreaming"
 manage_builds_bucket_iam = true
 
-# Games shown as cards in the Arcade UI. The entry with default = true launches
-# automatically on GPU VM boot; other games can be launched on demand from the UI.
+# Additional regional VPC subnets for multi-region GPU pools.
+extra_subnets = {
+  "europe-west4" = "10.61.0.0/24"
+}
+
+# Heterogeneous multi-region GPU rendering pools
+#   - g4    (asia-south1-c):     g4-standard-48 (1x RTX PRO 6000 vWS) -> Tensor Spaces
+#   - g2    (asia-south1-c):     g2-standard-8  (1x NVIDIA L4 vWS)    -> Basic sample
+#   - g4-eu (europe-west4-ai1a): g4-standard-24 (1/2 RTX PRO 6000 vGPU, built-in vWS) -> Tensor Spaces
+gpu_pools = {
+  g4 = {
+    display_name   = "G4 · RTX PRO 6000"
+    machine_type   = "g4-standard-48"
+    count          = 1
+    vws            = true
+    boot_disk_gb   = 200
+    boot_disk_type = "hyperdisk-balanced"
+    desired_status = "RUNNING"
+    default_game   = "unreal-demo"
+  }
+  g2 = {
+    display_name   = "G2 · NVIDIA L4"
+    machine_type   = "g2-standard-8"
+    count          = 1
+    vws            = true
+    boot_disk_gb   = 200
+    boot_disk_type = "pd-ssd"
+    desired_status = "RUNNING"
+    default_game   = "unreal-demo-2"
+  }
+  g4-eu = {
+    display_name   = "G4 vGPU · EU"
+    machine_type   = "g4-standard-24"
+    zone           = "europe-west4-ai1a"
+    count          = 1
+    vws            = true
+    boot_disk_gb   = 200
+    boot_disk_type = "hyperdisk-balanced"
+    desired_status = "RUNNING"
+    default_game   = "unreal-demo"
+  }
+}
+
 games = [
   {
-    id          = "unreal-demo"
-    title       = "Unreal Showcase"
-    subtitle    = "Real-Time UE5 Pixel Streaming"
-    description = "Interactive Unreal Engine 5 showcase rendered on NVIDIA RTX PRO 6000 and streamed via WebRTC."
-    genre       = "Showcase"
-    tags        = ["Unreal Engine 5", "RTX PRO 6000", "AV1"]
-    theme       = "cyber"
-    gcs_object  = "packages/unrealapp.zip"
-    resolution  = "1920x1080"
-    codec       = "AV1"
-    extra_args  = "-MaxFPS=60 -PixelStreamingWebRTCFps=60 -ExecCmds=\"t.MaxFPS 60\""
-    default     = true
+    id                  = "unreal-demo"
+    title               = "Tensor Spaces"
+    subtitle            = "Real-Time UE5 Pixel Streaming"
+    description         = "Interactive Unreal Engine 5 showcase rendered on NVIDIA RTX PRO 6000 and streamed via WebRTC."
+    genre               = "Showcase"
+    tags                = ["Unreal Engine 5", "RTX PRO 6000", "H264"]
+    theme               = "cyber"
+    thumbnail_url       = "/portal/assets/thumb-tensorspaces2-thumb.gif"
+    gcs_object          = "builds/tensor_spaces/"
+    resolution          = "1920x1080"
+    codec               = "H264"
+    extra_args          = "-MaxFPS=60 -PixelStreamingWebRTCFps=60 -ExecCmds=\"t.MaxFPS 60\""
+    default             = true
+    preferred_pool      = "g4"
+    allow_pool_overflow = true
   },
-  # Add more GCS-packaged Unreal builds here to appear as cards:
-  # {
-  #   id          = "archviz-villa"
-  #   title       = "Architectural Villa"
-  #   subtitle    = "Lumen + Nanite Walkthrough"
-  #   description = "Photorealistic real-time architectural visualization with interactive lighting controls."
-  #   genre       = "ArchViz"
-  #   tags        = ["Lumen", "Nanite", "4K"]
-  #   theme       = "emerald"
-  #   gcs_object  = "packages/archviz-villa.zip"
-  #   resolution  = "2560x1440"
-  #   codec       = "AV1"
-  # }
+  {
+    id                  = "unreal-demo-2"
+    title               = "Basic sample"
+    subtitle            = "Real-Time UE5 Pixel Streaming"
+    description         = "Interactive Unreal Engine 5 showcase rendered on NVIDIA L4 and streamed via WebRTC."
+    genre               = "Showcase"
+    tags                = ["Unreal Engine 5", "NVIDIA L4", "H264"]
+    theme               = "cyber"
+    thumbnail_url       = "/portal/assets/thumb-basicsample.jpg"
+    gcs_object          = "packages/unrealapp.zip"
+    resolution          = "1920x1080"
+    codec               = "H264"
+    extra_args          = "-MaxFPS=60 -PixelStreamingWebRTCFps=60 -ExecCmds=\"t.MaxFPS 60\""
+    default             = false
+    preferred_pool      = "g2"
+    allow_pool_overflow = true
+  }
 ]
 
-# ---------------------------------------------------------------------------
-# GPU VM Options (NVIDIA RTX PRO 6000 vWS enabled by default; no Local SSDs)
-# ---------------------------------------------------------------------------
-# gpu_vws               = true
-# windows_image         = "windows-cloud/windows-2025" # or windows-cloud/windows-2022
-# gpu_vm_desired_status = "TERMINATED"                 # stop GPU billing without destroying
+gpu_vws = true
