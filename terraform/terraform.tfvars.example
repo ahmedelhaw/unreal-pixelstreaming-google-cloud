@@ -1,10 +1,10 @@
 # Copy to terraform.tfvars and fill in. terraform.tfvars is git-ignored.
 
-project_id = "my-gcp-project-id"
+project_id = "my-gcloud-project-id"
 
-# Mumbai is the default (asia-south1 / asia-south1-c).
-# region = "asia-south1"
-# zone   = "asia-south1-c"
+# Region and zone default e.g. (us-east4 / us-east4-b).
+# region = "us-east4"
+# zone   = "us-east4-b"
 
 # Cloud Run access mode:
 #   false = Google Cloud Direct IAP (restricted to allowed_domains / allowed_emails / allowed_groups)
