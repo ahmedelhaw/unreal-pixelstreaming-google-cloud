@@ -9,7 +9,7 @@ project_id = "my-gcloud-project-id"
 # Cloud Run access mode:
 #   false = Google Cloud Direct IAP (restricted to allowed_domains / allowed_emails / allowed_groups)
 #   true  = Public unauthenticated access (opens Cloud Run + WebRTC/TURN firewalls; /admin uses Secret Manager token)
-allow_public_access = true
+allow_public_access = false
 
 # Cloud Run Direct IAP access: optional Workspace domains, individual emails, or groups.
 allowed_domains = []
@@ -37,8 +37,8 @@ extra_subnets = {
 }
 
 # Heterogeneous multi-region GPU rendering pools
-#   - g4    (asia-south1-c):     g4-standard-48 (1x RTX PRO 6000 vWS) -> Tensor Spaces
-#   - g2    (asia-south1-c):     g2-standard-8  (1x NVIDIA L4 vWS)    -> Basic sample
+#   - g4    (us-east4-b):        g4-standard-48 (1x RTX PRO 6000 vWS) -> Tensor Spaces
+#   - g2    (us-east4-b):        g2-standard-8  (1x NVIDIA L4 vWS)    -> Basic sample
 #   - g4-eu (europe-west4-ai1a): g4-standard-24 (1/2 RTX PRO 6000 vGPU, built-in vWS) -> Tensor Spaces
 gpu_pools = {
   g4 = {
