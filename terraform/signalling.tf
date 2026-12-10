@@ -344,6 +344,10 @@ resource "google_cloud_run_v2_service" "wilbur" {
         value = var.portal_title
       }
       env {
+        name  = "FEEDBACK_URL"
+        value = var.feedback_url
+      }
+      env {
         name  = "SERVER_REGION"
         value = var.region
       }

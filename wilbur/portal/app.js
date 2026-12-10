@@ -7,6 +7,7 @@ import {
   launchStepIndex,
   pickVariant,
   pingOf,
+  rankRegions,
 } from './library-model.js';
 
 const REGIONS = [
@@ -107,6 +108,7 @@ const state = {
 
 const els = {
   portalTitle: document.getElementById('portal-title'),
+  feedbackLink: document.getElementById('feedback-link'),
   adminLink: document.getElementById('admin-link'),
   gpuPill: document.getElementById('gpu-pill'),
   gpuPillText: document.getElementById('gpu-pill-text'),
@@ -136,7 +138,6 @@ const els = {
   emptyTitle: document.getElementById('empty-title'),
   emptyReason: document.getElementById('empty-reason'),
   launchDialog: document.getElementById('launch-dialog'),
-  launchSpinner: document.getElementById('launch-spinner'),
   launchTitle: document.getElementById('launch-title'),
   launchServer: document.getElementById('launch-server'),
   launchSteps: document.getElementById('launch-steps'),
@@ -590,17 +591,10 @@ function getServedRegionIds() {
   return ids;
 }
 
-// The closest region that hosts something, used for the "Auto" label.
+// The closest region that hosts something, used for the "Auto" label. Uses the same ranking as
+// the cards so the label and the cards agree when two regions measure the same ping.
 function getAutoRegionId() {
-  const served = getServedRegionIds();
-  let best = null;
-  for (const id of served) {
-    const ms = state.regionPings[id];
-    if (typeof ms === 'number' && (!best || ms < best.ms)) best = { id, ms };
-  }
-  if (best) return best.id;
-  if (served.has(state.serverRegion) || served.size === 0) return state.serverRegion;
-  return [...served][0];
+  return rankRegions(getServedRegionIds(), state.regionPings, state.serverRegion)[0] || state.serverRegion;
 }
 
 // Sent with every launch so the gateway fails over to the next-closest region when the
@@ -833,7 +827,6 @@ function renderLaunchDialog() {
   const activeStep = failed ? launch.failedStep ?? 0 : launchStepIndex(launch.kind, job?.phase);
 
   els.launchTitle.textContent = failed ? `Could not start ${launch.title}` : `Starting ${launch.title}`;
-  els.launchSpinner.classList.toggle('hidden', failed);
 
   const movedRegion =
     job && job.requestedRegion && job.currentRegion && job.currentRegion !== job.requestedRegion;
@@ -1382,15 +1375,17 @@ function renderCards(models) {
               ${specsHtml}
             </div>
             ${coverContent}
+            <div class="card-cover-text">
+              <div class="card-pool-row">
+                <span class="card-genre">${escapeHtml(experience.genre)}</span>
+                ${poolBadgeHtml}
+              </div>
+              <h3 class="card-title">${escapeHtml(experience.title)}</h3>
+              ${experience.subtitle ? `<p class="card-subtitle">${escapeHtml(experience.subtitle)}</p>` : ''}
+            </div>
           </div>
 
           <div class="card-body">
-            <div class="card-pool-row">
-              <span class="card-genre">${escapeHtml(experience.genre)}</span>
-              ${poolBadgeHtml}
-            </div>
-            <h3 class="card-title">${escapeHtml(experience.title)}</h3>
-            ${experience.subtitle ? `<p class="card-subtitle">${escapeHtml(experience.subtitle)}</p>` : ''}
             <p class="card-desc">${escapeHtml(experience.description)}</p>
             ${tagsHtml ? `<div class="card-tags">${tagsHtml}</div>` : ''}
 
@@ -1489,6 +1484,20 @@ function renderStatusHeader(data) {
   }
   if (els.adminLink) {
     els.adminLink.classList.toggle('hidden', !state.isAdmin);
+  }
+
+  // Optional feedback form, configured by the operator. Only https links are accepted.
+  if (els.feedbackLink) {
+    let feedbackUrl = '';
+    try {
+      const parsed = new URL(String(data.feedbackUrl || ''));
+      if (parsed.protocol === 'https:') feedbackUrl = parsed.href;
+    } catch {
+      feedbackUrl = '';
+    }
+    if (feedbackUrl) els.feedbackLink.href = feedbackUrl;
+    else els.feedbackLink.removeAttribute('href');
+    els.feedbackLink.classList.toggle('hidden', !feedbackUrl);
   }
 }
 

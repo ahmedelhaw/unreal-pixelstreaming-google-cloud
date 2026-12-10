@@ -137,7 +137,18 @@ variable "wilbur_ue_branch" {
 variable "portal_title" {
   type        = string
   default     = "Stream 3D Worlds"
-  description = "Title displayed next to the Google Cloud and Unreal Engine logos in the portal header."
+  description = "Title displayed as the wordmark in the portal header and as the browser tab title."
+}
+
+variable "feedback_url" {
+  type        = string
+  default     = ""
+  description = "Optional https link to an external feedback form (for example a Google Form). When set, the portal shows a Feedback button in the top bar that opens it in a new tab. Leave empty to hide the button."
+
+  validation {
+    condition     = var.feedback_url == "" || startswith(var.feedback_url, "https://")
+    error_message = "feedback_url must be empty or an https:// URL."
+  }
 }
 
 variable "admin_emails" {

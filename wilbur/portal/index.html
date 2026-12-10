@@ -7,32 +7,27 @@
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Roboto+Flex:wght@400;500;600;700&amp;display=swap" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&amp;family=Sora:wght@500;600;700&amp;display=swap" />
   <link rel="stylesheet" href="/portal/styles.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <div class="brand" aria-label="Google Cloud and Unreal Engine - Stream 3D Worlds">
-        <div class="brand-logos">
-          <img
-            src="/portal/assets/google-cloud-logo.svg"
-            alt="Google Cloud"
-            class="brand-logo brand-logo--gcp"
-          />
-          <span class="brand-divider" aria-hidden="true"></span>
-          <img
-            src="/portal/assets/unreal-engine-logo.png"
-            alt="Unreal Engine"
-            class="brand-logo brand-logo--unreal"
-          />
-        </div>
-        <span class="brand-divider brand-divider--title" aria-hidden="true"></span>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><polygon points="5 3 21 12 5 21"></polygon></svg>
+        </span>
         <h1 id="portal-title" class="brand-title">Stream 3D Worlds</h1>
       </div>
     </div>
 
     <div class="topbar-right">
+      <a id="feedback-link" class="top-link hidden" target="_blank" rel="noopener noreferrer" title="Tell us what you think (opens a new tab)" aria-label="Send feedback">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+        </svg>
+        <span>Feedback</span>
+      </a>
       <div id="gpu-pill" class="status-pill status-pill--muted">
         <span class="dot"></span>
         <span id="gpu-pill-text">Checking servers...</span>
@@ -69,9 +64,9 @@
       <div class="workspace-main">
         <section class="library-header">
           <div>
-            <h2 class="section-title">Experience Library</h2>
+            <h2 class="section-title">Choose your world</h2>
             <p id="library-subtitle" class="section-subtitle">
-              Pick an experience and press Play. It streams to your browser, with nothing to install.
+              Press Play and it streams to your browser. Nothing to install.
             </p>
           </div>
 
@@ -162,6 +157,21 @@
     </div>
   </main>
 
+  <footer class="site-footer">
+    <div class="footer-partners">
+      <span>Powered by</span>
+      <img src="/portal/assets/google-cloud-logo.svg" alt="Google Cloud" />
+      <span class="footer-sep" aria-hidden="true"></span>
+      <img src="/portal/assets/unreal-engine-logo.png" alt="Unreal Engine" />
+    </div>
+    <div class="footer-credit">
+      <span>Made with</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"></path></svg>
+      <span class="visually-hidden">love</span>
+      <span>by Ahmed Elhaw</span>
+    </div>
+  </footer>
+
   <div id="player-overlay" class="player-overlay hidden" aria-hidden="true">
     <div id="player-hud" class="player-hud">
       <div class="hud-left">
@@ -214,13 +224,8 @@
   </div>
 
   <dialog id="launch-dialog" class="launch-dialog" aria-labelledby="launch-title">
-    <div class="launch-head">
-      <div id="launch-spinner" class="spinner" aria-hidden="true"></div>
-      <div class="launch-head-text">
-        <h2 id="launch-title" class="launch-title" tabindex="-1" autofocus>Starting...</h2>
-        <p id="launch-server" class="launch-server"></p>
-      </div>
-    </div>
+    <h2 id="launch-title" class="launch-title" tabindex="-1" autofocus>Starting...</h2>
+    <p id="launch-server" class="launch-server"></p>
 
     <ol id="launch-steps" class="launch-steps"></ol>
 

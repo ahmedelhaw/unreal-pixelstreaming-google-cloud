@@ -39,6 +39,18 @@ const TURN_RELAY_RANGE = (process.env.TURN_RELAY_RANGE || '49152-65535').trim();
 
 const STREAMER_BRIDGE_TOKEN = (process.env.STREAMER_BRIDGE_TOKEN || '').trim();
 const PORTAL_TITLE = (process.env.PORTAL_TITLE || 'Stream 3D Worlds').trim();
+// Optional link to an external feedback form (for example a Google Form). Only https links are
+// passed on to the portal; anything else hides the Feedback button.
+const FEEDBACK_URL = (() => {
+  const raw = (process.env.FEEDBACK_URL || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+})();
 const SERVER_REGION = (process.env.SERVER_REGION || 'asia-south1').trim();
 const UNREAL_BUILDS_BUCKET = (process.env.UNREAL_BUILDS_BUCKET || '').trim();
 const PORTAL_ASSETS_PREFIX = (process.env.PORTAL_ASSETS_PREFIX || 'portal-assets/')
@@ -2986,6 +2998,7 @@ function buildGamesPayload(liveStreamers, user) {
 
   return {
     portalTitle: PORTAL_TITLE,
+    feedbackUrl: FEEDBACK_URL,
     serverRegion: SERVER_REGION,
     activeRegions,
     dispatchMode: 'exclusive-1to1',

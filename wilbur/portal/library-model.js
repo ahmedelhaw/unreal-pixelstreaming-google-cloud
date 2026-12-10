@@ -14,6 +14,17 @@ export function pingOf(pings, region) {
   return typeof ms === 'number' && Number.isFinite(ms) ? ms : UNKNOWN_PING_MS;
 }
 
+// Regions ordered closest first. Ties go to the gateway's own region, then alphabetically, so
+// every place that ranks regions (cards, the "Auto" label, the menu) agrees.
+export function rankRegions(regionIds, pings, serverRegion = '') {
+  return [...regionIds].sort(
+    (a, b) =>
+      pingOf(pings, a) - pingOf(pings, b) ||
+      Number(b === serverRegion) - Number(a === serverRegion) ||
+      String(a).localeCompare(String(b))
+  );
+}
+
 // Can this visitor start this experience in this region right now?
 export function isLaunchable(variant) {
   if (!variant) return false;

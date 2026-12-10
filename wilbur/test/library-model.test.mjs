@@ -11,6 +11,7 @@ import {
   launchMessage,
   launchStepIndex,
   pickVariant,
+  rankRegions,
 } from '../portal/library-model.js';
 
 const exp = (id, region, status, canLaunch = true) => ({ id, region, status, canLaunch, title: id });
@@ -148,6 +149,30 @@ test('availabilityHint wording', () => {
   assert.equal(availabilityHint(exp('a', 'r', 'standby'), true), 'Starts in about 2 minutes');
   assert.equal(availabilityHint(exp('a', 'r', 'busy'), false), 'All servers are in use');
   assert.equal(availabilityHint(null, false), 'Unavailable');
+});
+
+test('rankRegions: closest first, ties to the server region then alphabetically', () => {
+  const pings = { 'europe-west4': 153, 'europe-north1': 153, 'asia-south1': 190 };
+  assert.deepEqual(rankRegions(['europe-west4', 'asia-south1', 'europe-north1'], pings, 'asia-south1'), [
+    'europe-north1',
+    'europe-west4',
+    'asia-south1',
+  ]);
+  assert.deepEqual(rankRegions(new Set(['europe-west4', 'europe-north1']), pings, 'europe-west4'), [
+    'europe-west4',
+    'europe-north1',
+  ]);
+  // Nothing measured yet: the server region leads.
+  assert.equal(rankRegions(['us-east4', 'asia-south1'], {}, 'asia-south1')[0], 'asia-south1');
+  assert.deepEqual(rankRegions([], pings, 'asia-south1'), []);
+});
+
+test('the Auto label and the card agree when two regions measure the same ping', () => {
+  const pings = { 'europe-west4': 153, 'europe-north1': 153 };
+  const group = { id: 'tensor', variants: [exp('tensor', 'europe-west4', 'standby'), exp('tensor', 'europe-north1', 'standby')] };
+  const card = pickVariant(group, { pings, serverRegion: 'asia-south1' }).variant.region;
+  const label = rankRegions(['europe-west4', 'europe-north1'], pings, 'asia-south1')[0];
+  assert.equal(card, label);
 });
 
 test('formatElapsed', () => {
