@@ -24,40 +24,41 @@ output "turn_server" {
 }
 
 output "gpu_public_ip" {
-  value       = local.primary_gpu_node_key != null ? google_compute_address.gpu_pool_public[local.primary_gpu_node_key].address : ""
-  description = "Static public IP of the primary Windows GPU VM."
+  value       = local.primary_gpu_node_key != null && contains(keys(google_compute_address.gpu_pool_public), local.primary_gpu_node_key) ? google_compute_address.gpu_pool_public[local.primary_gpu_node_key].address : "on-demand (ephemeral)"
+  description = "Static public IP of the primary Windows GPU VM (or ephemeral when lazy_create_gpu_vms = true)."
 }
 
 output "gpu_internal_ip" {
-  value       = local.primary_gpu_node_key != null ? google_compute_address.gpu_pool_internal[local.primary_gpu_node_key].address : ""
-  description = "Static VPC internal IP of the primary Windows GPU VM."
+  value       = local.primary_gpu_node_key != null && contains(keys(google_compute_address.gpu_pool_internal), local.primary_gpu_node_key) ? google_compute_address.gpu_pool_internal[local.primary_gpu_node_key].address : "on-demand (assigned on create)"
+  description = "Static VPC internal IP of the primary Windows GPU VM (or dynamic when lazy_create_gpu_vms = true)."
 }
 
 output "gpu_vm_name" {
-  value = local.primary_gpu_node_key != null ? google_compute_instance.gpu_pool[local.primary_gpu_node_key].name : ""
+  value = local.primary_gpu_node_key != null ? local.gpu_node_names[local.primary_gpu_node_key].vm : ""
 }
 
 output "gpu_pools" {
   description = "Summary of all heterogeneous GPU rendering pools and their VM nodes."
   value = {
     for pool_name, pool in local.effective_gpu_pools : pool_name => {
-      display_name   = pool.display_name != "" ? pool.display_name : "${upper(pool_name)} · ${local.gpu_machine_specs[pool.machine_type].gpu_label}"
-      machine_type   = pool.machine_type
-      accelerator    = pool.vws ? local.gpu_machine_specs[pool.machine_type].accel_vws : local.gpu_machine_specs[pool.machine_type].accel_std
-      boot_disk_type = pool.boot_disk_type != "" ? pool.boot_disk_type : local.gpu_machine_specs[pool.machine_type].default_disk_type
+      display_name   = pool.display_name != "" ? pool.display_name : "${upper(pool_name)} · ${local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].gpu_label}"
+      machine_type   = local.resolved_pool_machine_types[pool_name]
+      accelerator    = pool.vws ? local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].accel_vws : local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].accel_std
+      boot_disk_gb   = pool.boot_disk_gb
+      boot_disk_type = pool.boot_disk_type != "" ? pool.boot_disk_type : local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].default_disk_type
       count          = pool.count
-      desired_status = pool.desired_status
+      desired_status = var.lazy_create_gpu_vms ? "ON_DEMAND_LAZY_CREATE" : pool.desired_status
       nodes = {
         for k, n in local.gpu_nodes : k => {
-          vm_name      = google_compute_instance.gpu_pool[k].name
+          vm_name      = local.gpu_node_names[k].vm
           region       = n.region
           zone         = n.zone
-          public_ip    = google_compute_address.gpu_pool_public[k].address
-          internal_ip  = google_compute_address.gpu_pool_internal[k].address
+          machine_type = n.machine_type
+          public_ip    = contains(keys(google_compute_address.gpu_pool_public), k) ? google_compute_address.gpu_pool_public[k].address : "ephemeral"
+          internal_ip  = contains(keys(google_compute_address.gpu_pool_internal), k) ? google_compute_address.gpu_pool_internal[k].address : "dynamic"
           default_game = n.default_game.id
-          rdp_host     = "${google_compute_address.gpu_pool_public[k].address}:3389"
-          rdp_via_iap  = "gcloud compute start-iap-tunnel ${google_compute_instance.gpu_pool[k].name} 3389 --local-host-port=localhost:13389 --zone ${n.zone} --project ${var.project_id}"
-          gpu_status   = "gcloud compute instances get-guest-attributes ${google_compute_instance.gpu_pool[k].name} --zone ${n.zone} --project ${var.project_id} --query-path=pixelstreaming/"
+          rdp_via_iap  = "gcloud compute start-iap-tunnel ${local.gpu_node_names[k].vm} 3389 --local-host-port=localhost:13389 --zone ${n.zone} --project ${var.project_id}"
+          gpu_status   = "gcloud compute instances get-guest-attributes ${local.gpu_node_names[k].vm} --zone ${n.zone} --project ${var.project_id} --query-path=pixelstreaming/"
         }
         if n.pool == pool_name
       }
@@ -68,11 +69,9 @@ output "gpu_pools" {
 output "rdp_access" {
   description = "Direct RDP troubleshooting credentials for the Windows GPU VMs (port 3389 allowed from admin_cidrs and IAP)."
   value = {
-    host         = local.primary_gpu_node_key != null ? "${google_compute_address.gpu_pool_public[local.primary_gpu_node_key].address}:3389" : ""
-    hosts        = { for k in sort(keys(local.gpu_nodes)) : k => "${google_compute_address.gpu_pool_public[k].address}:3389" }
+    host         = local.primary_gpu_node_key != null && contains(keys(google_compute_address.gpu_pool_public), local.primary_gpu_node_key) ? "${google_compute_address.gpu_pool_public[local.primary_gpu_node_key].address}:3389" : "use IAP tunnel or VM ephemeral IP"
     username     = var.windows_admin_username
     password     = nonsensitive(random_password.windows_admin.result)
-    mstsc        = local.primary_gpu_node_key != null ? "mstsc /v:${google_compute_address.gpu_pool_public[local.primary_gpu_node_key].address}:3389" : ""
     allowed_from = length(var.admin_cidrs) > 0 ? join(", ", var.admin_cidrs) : "IAP tunnel only (add your IP to admin_cidrs for direct RDP)"
   }
 }
@@ -83,13 +82,9 @@ output "commands" {
     build_wilbur_image = "gcloud builds submit ../wilbur --project ${var.project_id} --region ${var.region} --config ../wilbur/cloudbuild.yaml --substitutions=_IMAGE_URI=${local.wilbur_image_uri},_UE_BRANCH=${var.wilbur_ue_branch}"
     wilbur_logs        = "gcloud run services logs read ${google_cloud_run_v2_service.wilbur.name} --region ${var.region} --project ${var.project_id} --limit 100"
     get_admin_token    = "gcloud secrets versions access latest --secret=${google_secret_manager_secret.admin_access_token.secret_id} --project ${var.project_id}"
-    windows_password   = local.primary_gpu_node_key != null ? "gcloud compute reset-windows-password ${google_compute_instance.gpu_pool[local.primary_gpu_node_key].name} --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id} --user ${var.windows_admin_username}" : ""
-    rdp_via_iap        = local.primary_gpu_node_key != null ? "gcloud compute start-iap-tunnel ${google_compute_instance.gpu_pool[local.primary_gpu_node_key].name} 3389 --local-host-port=localhost:13389 --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id}" : ""
-    gpu_status         = local.primary_gpu_node_key != null ? "gcloud compute instances get-guest-attributes ${google_compute_instance.gpu_pool[local.primary_gpu_node_key].name} --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id} --query-path=pixelstreaming/" : ""
-    gpu_boot_log_ps    = local.primary_gpu_node_key != null ? "gcloud compute instances get-serial-port-output ${google_compute_instance.gpu_pool[local.primary_gpu_node_key].name} --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id} | Select-String -Pattern 'bootstrap'" : ""
-    gpu_boot_log_bash  = local.primary_gpu_node_key != null ? "gcloud compute instances get-serial-port-output ${google_compute_instance.gpu_pool[local.primary_gpu_node_key].name} --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id} | grep -i 'bootstrap'" : ""
+    windows_password   = local.primary_gpu_node_key != null ? "gcloud compute reset-windows-password ${local.gpu_node_names[local.primary_gpu_node_key].vm} --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id} --user ${var.windows_admin_username}" : ""
+    rdp_via_iap        = local.primary_gpu_node_key != null ? "gcloud compute start-iap-tunnel ${local.gpu_node_names[local.primary_gpu_node_key].vm} 3389 --local-host-port=localhost:13389 --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id}" : ""
+    gpu_status         = local.primary_gpu_node_key != null ? "gcloud compute instances get-guest-attributes ${local.gpu_node_names[local.primary_gpu_node_key].vm} --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id} --query-path=pixelstreaming/" : ""
     turn_logs          = var.enable_turn ? "gcloud compute ssh ${google_compute_instance.turn[0].name} --zone ${var.zone} --project ${var.project_id} --tunnel-through-iap -- docker logs --tail 100 coturn" : "TURN disabled"
-    stop_gpu_vm        = local.primary_gpu_node_key != null ? "gcloud compute instances stop ${google_compute_instance.gpu_pool[local.primary_gpu_node_key].name} --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id}" : ""
-    start_gpu_vm       = local.primary_gpu_node_key != null ? "gcloud compute instances start ${google_compute_instance.gpu_pool[local.primary_gpu_node_key].name} --zone ${local.gpu_nodes[local.primary_gpu_node_key].zone} --project ${var.project_id}" : ""
   }
 }

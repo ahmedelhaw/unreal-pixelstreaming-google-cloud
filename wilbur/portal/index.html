@@ -37,6 +37,11 @@
         <span id="gpu-pill-text">Checking GPU...</span>
       </div>
 
+      <button id="lobby-pill" type="button" class="status-pill status-pill--lobby" title="Toggle Live Lobby panel">
+        <span class="dot dot--lobby-pill"></span>
+        <span id="lobby-pill-text">1 Online</span>
+      </button>
+
       <button id="refresh-btn" class="icon-btn" title="Refresh experience status" aria-label="Refresh">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="23 4 23 10 17 10"></polyline>
@@ -104,47 +109,84 @@
       <div id="pool-strip" class="pool-strip hidden" aria-label="GPU rendering pools in active region"></div>
     </section>
 
-    <section class="library-header">
-      <div>
-        <h2 class="section-title">Experience Library</h2>
-        <p id="library-subtitle" class="section-subtitle">
-          Select an Unreal Engine experience to stream instantly in your browser.
-        </p>
-      </div>
+    <div class="workspace-grid">
+      <div class="workspace-main">
+        <section class="library-header">
+          <div>
+            <h2 class="section-title">Experience Library</h2>
+            <p id="library-subtitle" class="section-subtitle">
+              Select an Unreal Engine experience to stream instantly in your browser.
+            </p>
+          </div>
 
-      <div class="controls">
-        <div class="search-wrap">
-          <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-            <circle cx="11" cy="11" r="8"></circle>
-            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-          </svg>
-          <input id="search-input" type="search" placeholder="Search experiences, genres, tags..." autocomplete="off" />
+          <div class="controls">
+            <div class="search-wrap">
+              <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input id="search-input" type="search" placeholder="Search experiences, genres, tags..." autocomplete="off" />
+            </div>
+          </div>
+        </section>
+
+        <div id="filter-bar" class="filter-bar" role="tablist" aria-label="Filter experiences">
+          <button class="chip active" data-filter="all">All Experiences</button>
+          <button class="chip" data-filter="live">Live Now</button>
+          <button class="chip" data-filter="available">Ready in GCS</button>
         </div>
-      </div>
-    </section>
 
-    <div id="filter-bar" class="filter-bar" role="tablist" aria-label="Filter experiences">
-      <button class="chip active" data-filter="all">All Experiences</button>
-      <button class="chip" data-filter="live">Live Now</button>
-      <button class="chip" data-filter="available">Ready in GCS</button>
+        <section id="experiences-grid" class="experiences-grid" aria-label="Available Experiences"></section>
+
+        <section id="empty-state" class="empty-state hidden">
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+          </div>
+          <h3 id="empty-title">No matching experiences found</h3>
+          <p id="empty-reason">Try clearing your search filter or check that your GPU VM is running.</p>
+          <button id="empty-action-btn" class="btn btn-secondary empty-action-btn hidden" type="button">
+            Switch to APAC &middot; Mumbai
+          </button>
+        </section>
+      </div>
+
+      <aside id="lobby-panel" class="lobby-box" aria-label="Live Lobby">
+        <div class="lobby-header">
+          <div>
+            <h2 class="lobby-title">Live Lobby</h2>
+            <p id="lobby-summary" class="lobby-summary">Checking active users...</p>
+          </div>
+          <button id="lobby-edit-name-btn" type="button" class="lobby-name-btn hidden" title="Set your public display name">
+            Edit name
+          </button>
+        </div>
+
+        <form id="lobby-name-form" class="lobby-name-form hidden">
+          <input id="lobby-name-input" type="text" maxlength="24" placeholder="Your display name..." autocomplete="off" />
+          <button type="submit" class="lobby-name-save">Save</button>
+        </form>
+
+        <div class="lobby-section">
+          <div class="lobby-section-label">
+            <span>Currently Playing</span>
+            <span id="lobby-playing-count" class="lobby-count-pill">0</span>
+          </div>
+          <ul id="lobby-playing-list" class="lobby-list"></ul>
+        </div>
+
+        <div class="lobby-section">
+          <div class="lobby-section-label">
+            <span>In Lobby</span>
+            <span id="lobby-browsing-count" class="lobby-count-pill">0</span>
+          </div>
+          <ul id="lobby-browsing-list" class="lobby-list"></ul>
+        </div>
+      </aside>
     </div>
-
-    <section id="experiences-grid" class="experiences-grid" aria-label="Available Experiences"></section>
-
-    <section id="empty-state" class="empty-state hidden">
-      <div class="empty-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.5">
-          <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-          <polyline points="2 17 12 22 22 17"></polyline>
-          <polyline points="2 12 12 17 22 12"></polyline>
-        </svg>
-      </div>
-      <h3 id="empty-title">No matching experiences found</h3>
-      <p id="empty-reason">Try clearing your search filter or check that your GPU VM is running.</p>
-      <button id="empty-action-btn" class="btn btn-secondary empty-action-btn hidden" type="button">
-        Switch to APAC &middot; Mumbai
-      </button>
-    </section>
   </main>
 
   <div id="player-overlay" class="player-overlay hidden" aria-hidden="true">

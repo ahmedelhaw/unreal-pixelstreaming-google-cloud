@@ -929,6 +929,51 @@ button, input, select {
   color: var(--md-sys-color-error);
 }
 
+.badge--standby {
+  background: rgba(24, 38, 60, 0.92);
+  border: 1px solid rgba(138, 180, 248, 0.45);
+  color: var(--md-sys-color-primary);
+}
+
+.attempt-log {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.attempt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  line-height: 1.3;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: rgba(31, 32, 35, 0.85);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.attempt-chip--active {
+  border-color: var(--md-sys-color-warning-outline);
+  background: rgba(56, 43, 14, 0.75);
+  color: var(--md-sys-color-warning);
+}
+
+.attempt-chip--ok {
+  border-color: var(--md-sys-color-success-outline);
+  background: rgba(24, 52, 34, 0.8);
+  color: var(--md-sys-color-success);
+}
+
+.attempt-chip--fail {
+  border-color: var(--md-sys-color-error-outline);
+  background: rgba(65, 14, 11, 0.75);
+  color: var(--md-sys-color-error);
+}
+
 .badge--offline {
   background: rgba(31, 32, 35, 0.9);
   border: 1px solid var(--md-sys-color-outline-variant);
@@ -1394,4 +1439,248 @@ button, input, select {
 @media (prefers-reduced-motion: reduce) {
   .card-cover img { transition: none; }
   .experience-card:hover .card-cover img { transform: none; }
+}
+
+
+/* ---------------------------------------------------------------------------
+ * Live Lobby Side Panel & Topbar Pill
+ * --------------------------------------------------------------------------- */
+.status-pill--lobby {
+  cursor: pointer;
+  background: rgba(24, 38, 60, 0.75);
+  border: 1px solid rgba(138, 180, 248, 0.35);
+  color: var(--md-sys-color-primary);
+  font: inherit;
+}
+
+.status-pill--lobby:hover {
+  border-color: var(--md-sys-color-primary);
+}
+
+.dot--lobby-pill {
+  background: var(--md-sys-color-primary);
+}
+
+.workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 24px;
+  align-items: start;
+}
+
+.workspace-main {
+  min-width: 0;
+}
+
+.lobby-box {
+  position: sticky;
+  top: 84px;
+  background: var(--md-sys-color-surface-container);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 16px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.lobby-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lobby-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+.lobby-summary {
+  margin: 3px 0 0;
+  font-size: 0.76rem;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.lobby-name-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: transparent;
+  color: var(--md-sys-color-primary);
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lobby-name-btn:hover {
+  border-color: var(--md-sys-color-primary);
+}
+
+.lobby-name-form {
+  display: flex;
+  gap: 6px;
+}
+
+.lobby-name-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.8rem;
+}
+
+.lobby-name-save {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 0;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.lobby-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lobby-section-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.lobby-count-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-size: 0.68rem;
+}
+
+.lobby-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lobby-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.lobby-item--playing {
+  border-color: var(--md-sys-color-success-outline);
+  background: rgba(24, 52, 34, 0.28);
+}
+
+.lobby-item--launching {
+  border-color: var(--md-sys-color-warning-outline);
+  background: rgba(56, 43, 14, 0.28);
+}
+
+.lobby-avatar {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-weight: 600;
+  font-size: 0.78rem;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.lobby-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 2px solid var(--md-sys-color-surface-container);
+  background: var(--md-sys-color-primary);
+}
+
+.lobby-status-dot--playing {
+  background: var(--md-sys-color-success-bar);
+}
+
+.lobby-status-dot--launching {
+  background: var(--md-sys-color-warning);
+}
+
+.lobby-item-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.lobby-item-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lobby-you-tag {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(138, 180, 248, 0.16);
+  color: var(--md-sys-color-primary);
+}
+
+.lobby-item-meta {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lobby-empty {
+  font-size: 0.76rem;
+  color: var(--md-sys-color-on-surface-variant);
+  padding: 6px 2px;
+}
+
+@media (max-width: 1080px) {
+  .workspace-grid {
+    grid-template-columns: 1fr;
+  }
+  .lobby-box {
+    position: static;
+  }
 }

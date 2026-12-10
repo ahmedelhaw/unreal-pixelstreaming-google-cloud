@@ -63,6 +63,9 @@ locals {
   all_subnet_cidrs = distinct(concat([var.subnet_cidr], values(var.extra_subnets)))
 
   effective_webrtc_source_ranges = var.allow_public_access ? ["0.0.0.0/0"] : var.webrtc_source_ranges
+  # Lazy-created GPU VMs use ephemeral public IPs (unknown at terraform apply time) and must reach
+  # Coturn's public IP for STUN (srflx discovery) and TURN relay (protected by ephemeral HMAC auth).
+  effective_turn_source_ranges = (var.allow_public_access || var.lazy_create_gpu_vms) ? ["0.0.0.0/0"] : var.webrtc_source_ranges
 }
 
 # ---------------------------------------------------------------------------
@@ -172,7 +175,8 @@ resource "google_compute_firewall" "turn" {
   }
 
   source_ranges = distinct(concat(
-    local.effective_webrtc_source_ranges,
+    local.effective_turn_source_ranges,
+    local.all_subnet_cidrs,
     [for ip in google_compute_address.gpu_pool_public : "${ip.address}/32"],
   ))
   target_tags = [local.tag_turn]
@@ -192,7 +196,8 @@ resource "google_compute_firewall" "turn_relay" {
   }
 
   source_ranges = distinct(concat(
-    local.effective_webrtc_source_ranges,
+    local.effective_turn_source_ranges,
+    local.all_subnet_cidrs,
     [for ip in google_compute_address.gpu_pool_public : "${ip.address}/32"],
   ))
   target_tags = [local.tag_turn]

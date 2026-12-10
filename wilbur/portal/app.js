@@ -1,5 +1,37 @@
 const REGIONS = [
   {
+    id: 'us-west4',
+    area: 'US West',
+    name: 'Las Vegas',
+    gcpRegion: 'us-west4',
+    pingUrl: 'https://storage.us-west4.rep.googleapis.com/',
+    sameOrigin: false,
+  },
+  {
+    id: 'us-east4',
+    area: 'US East',
+    name: 'Virginia',
+    gcpRegion: 'us-east4',
+    pingUrl: 'https://storage.us-east4.rep.googleapis.com/',
+    sameOrigin: false,
+  },
+  {
+    id: 'europe-west4',
+    area: 'EU West',
+    name: 'Netherlands',
+    gcpRegion: 'europe-west4',
+    pingUrl: 'https://storage.europe-west4.rep.googleapis.com/',
+    sameOrigin: false,
+  },
+  {
+    id: 'europe-north1',
+    area: 'EU North',
+    name: 'Finland',
+    gcpRegion: 'europe-north1',
+    pingUrl: 'https://storage.europe-north1.rep.googleapis.com/',
+    sameOrigin: false,
+  },
+  {
     id: 'asia-south1',
     area: 'APAC',
     name: 'Mumbai',
@@ -8,35 +40,11 @@ const REGIONS = [
     sameOrigin: true,
   },
   {
-    id: 'me-central2',
-    area: 'KSA',
-    name: 'Dammam',
-    gcpRegion: 'me-central2',
-    pingUrl: 'https://storage.me-central2.rep.googleapis.com/',
-    sameOrigin: false,
-  },
-  {
-    id: 'me-central1',
-    area: 'EMEA',
-    name: 'Doha',
-    gcpRegion: 'me-central1',
-    pingUrl: 'https://storage.me-central1.rep.googleapis.com/',
-    sameOrigin: false,
-  },
-  {
-    id: 'europe-west4',
-    area: 'EU',
-    name: 'Netherlands',
-    gcpRegion: 'europe-west4',
-    pingUrl: 'https://storage.europe-west4.rep.googleapis.com/',
-    sameOrigin: false,
-  },
-  {
-    id: 'us-east4',
-    area: 'US',
-    name: 'Virginia',
-    gcpRegion: 'us-east4',
-    pingUrl: 'https://storage.us-east4.rep.googleapis.com/',
+    id: 'asia-northeast1',
+    area: 'APAC',
+    name: 'Tokyo',
+    gcpRegion: 'asia-northeast1',
+    pingUrl: 'https://storage.asia-northeast1.rep.googleapis.com/',
     sameOrigin: false,
   },
 ];
@@ -48,6 +56,7 @@ const state = {
   summary: null,
   serverRegion: 'asia-south1',
   selectedRegion: 'asia-south1',
+  userPickedRegion: false,
   regionPings: {},
   pingInProgress: false,
   filter: 'all',
@@ -55,9 +64,10 @@ const state = {
   hoveringMouse: true,
   activePlayerExperience: null,
   activeSession: null, // { reservationId, streamerId, node }
-  pendingDispatch: null, // { gameId, reservationId, nodeKey, expectedStreamerId, poolLabel, overflow }
+  pendingDispatch: null, // { gameId, region, reservationId, nodeKey, expectedStreamerId, poolLabel, overflow, jobId, job }
   dispatchBusyId: null,
   pollTimer: null,
+  jobPollTimer: null,
 };
 
 const els = {
@@ -65,6 +75,17 @@ const els = {
   adminLink: document.getElementById('admin-link'),
   gpuPill: document.getElementById('gpu-pill'),
   gpuPillText: document.getElementById('gpu-pill-text'),
+  lobbyPill: document.getElementById('lobby-pill'),
+  lobbyPillText: document.getElementById('lobby-pill-text'),
+  lobbyPanel: document.getElementById('lobby-panel'),
+  lobbySummary: document.getElementById('lobby-summary'),
+  lobbyEditNameBtn: document.getElementById('lobby-edit-name-btn'),
+  lobbyNameForm: document.getElementById('lobby-name-form'),
+  lobbyNameInput: document.getElementById('lobby-name-input'),
+  lobbyPlayingCount: document.getElementById('lobby-playing-count'),
+  lobbyPlayingList: document.getElementById('lobby-playing-list'),
+  lobbyBrowsingCount: document.getElementById('lobby-browsing-count'),
+  lobbyBrowsingList: document.getElementById('lobby-browsing-list'),
   refreshBtn: document.getElementById('refresh-btn'),
   userAvatar: document.getElementById('user-avatar'),
   userEmail: document.getElementById('user-email'),
@@ -350,6 +371,10 @@ function openPlayer(experience, session = null) {
     node: experience.liveNode || null,
   };
   state.pendingDispatch = null;
+  if (state.jobPollTimer) {
+    clearInterval(state.jobPollTimer);
+    state.jobPollTimer = null;
+  }
   restartPollingInterval();
 
   const nodeLabel = state.activeSession?.node?.poolLabel || state.activeSession?.node?.gpuName || '';
@@ -394,6 +419,137 @@ function closePlayer() {
   fetchExperiences();
 }
 
+function getLatencyOrderedRegions(primaryRegion) {
+  const others = REGIONS.map((r) => r.id)
+    .filter((id) => id !== primaryRegion)
+    .sort((a, b) => {
+      const ma = typeof state.regionPings[a] === 'number' ? state.regionPings[a] : 99999;
+      const mb = typeof state.regionPings[b] === 'number' ? state.regionPings[b] : 99999;
+      return ma - mb;
+    });
+  return [primaryRegion, ...others];
+}
+
+function renderColdStartBanner(job) {
+  if (!job || !els.banner) return;
+  const isRunning = job.state === 'running';
+  const isFailed = job.state === 'failed';
+  els.banner.classList.remove('hidden');
+  els.bannerSpinner.classList.toggle('hidden', !isRunning);
+
+  const phaseLabels = {
+    selecting: 'Selecting best GPU region',
+    checking_vm: 'Inspecting GPU VM',
+    creating_vm: 'Provisioning 100GB GPU VM (first time)',
+    starting_vm: 'Cold-starting GPU VM',
+    booting_vm: 'Booting Windows & Streamer Bridge',
+    launching_game: 'Starting Unreal Engine',
+    ready: 'Stream ready',
+    failed: 'No GPU capacity available',
+    cancelled: 'Launch cancelled',
+  };
+  const phaseTitle = phaseLabels[job.phase] || 'Allocating GPU';
+  const modeTag = job.currentProvisioning ? ` · ${job.currentProvisioning.toUpperCase()}` : '';
+  const zoneTag = job.currentZone ? ` (${job.currentZone}${modeTag})` : '';
+  els.bannerTitle.textContent = `${phaseTitle}: ${job.gameTitle || job.gameId}${zoneTag}`;
+
+  const attempts = Array.isArray(job.attempts) ? job.attempts : [];
+  const attemptsHtml = attempts
+    .map((a) => {
+      const icon =
+        a.status === 'ready'
+          ? '✓'
+          : a.status === 'failed'
+          ? '✗'
+          : '…';
+      const cls =
+        a.status === 'ready'
+          ? 'attempt-chip--ok'
+          : a.status === 'failed'
+          ? 'attempt-chip--fail'
+          : 'attempt-chip--active';
+      const pingMs = state.regionPings[a.region];
+      const pingTxt = typeof pingMs === 'number' ? ` ${pingMs}ms` : '';
+      const reasonTxt = a.reason ? ` — ${a.reason}` : a.detail ? ` — ${a.detail}` : '';
+      return `<span class="attempt-chip ${cls}" title="${escapeHtml(a.detail || a.reason || '')}">${icon} ${escapeHtml(a.zone)} · ${escapeHtml(a.machineType)} · ${escapeHtml(a.mode)} (${escapeHtml(a.action)})${escapeHtml(pingTxt)}${escapeHtml(reasonTxt)}</span>`;
+    })
+    .join('');
+
+  els.bannerMessage.innerHTML =
+    `<div>${escapeHtml(job.message || job.error || '')}</div>` +
+    (attemptsHtml ? `<div class="attempt-log">${attemptsHtml}</div>` : '');
+
+  if (els.bannerAction) {
+    if (isRunning) {
+      els.bannerAction.textContent = 'Cancel';
+      els.bannerAction.classList.remove('hidden');
+      els.bannerAction.onclick = async () => {
+        await fetch(`/api/dispatch/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }).catch(() => {});
+        stopJobPolling();
+        state.pendingDispatch = null;
+        els.banner.classList.add('hidden');
+        showToast('GPU launch cancelled.');
+        fetchExperiences();
+      };
+    } else if (isFailed) {
+      els.bannerAction.textContent = 'Dismiss';
+      els.bannerAction.classList.remove('hidden');
+      els.bannerAction.onclick = () => {
+        state.pendingDispatch = null;
+        els.banner.classList.add('hidden');
+      };
+    } else {
+      els.bannerAction.classList.add('hidden');
+    }
+  }
+}
+
+function stopJobPolling() {
+  if (state.jobPollTimer) {
+    clearInterval(state.jobPollTimer);
+    state.jobPollTimer = null;
+  }
+}
+
+function startJobPolling(jobId, experience) {
+  stopJobPolling();
+  const poll = async () => {
+    if (!state.pendingDispatch || state.pendingDispatch.jobId !== jobId) {
+      stopJobPolling();
+      return;
+    }
+    try {
+      const res = await fetch(`/api/dispatch/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const job = data.job;
+      if (!job) return;
+      state.pendingDispatch.job = job;
+      renderColdStartBanner(job);
+
+      if (job.state === 'ready' && job.streamerId) {
+        stopJobPolling();
+        showToast(`"${experience.title}" is live in ${job.currentZone}! Connecting...`);
+        openPlayer(experience, {
+          reservationId: job.reservationId || null,
+          streamerId: job.streamerId,
+          node: job.node || null,
+        });
+      } else if (job.state === 'failed' || job.state === 'cancelled') {
+        stopJobPolling();
+        if (job.state === 'failed') {
+          showToast(job.error || 'No GPU capacity available across regions.');
+        }
+        fetchExperiences();
+      }
+    } catch {
+      // Ignore transient poll error
+    }
+  };
+  poll();
+  state.jobPollTimer = setInterval(poll, 2000);
+}
+
 async function dispatchAndPlay(experience) {
   if (!experience) return;
 
@@ -409,10 +565,15 @@ async function dispatchAndPlay(experience) {
   renderCards();
 
   try {
+    const regionOrder = getLatencyOrderedRegions(expRegion);
     const res = await fetch(`/api/experiences/${encodeURIComponent(experience.id)}/dispatch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ region: expRegion }),
+      body: JSON.stringify({
+        region: expRegion,
+        regionOrder,
+        regionPings: state.regionPings,
+      }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -429,6 +590,20 @@ async function dispatchAndPlay(experience) {
         streamerId: data.streamerId,
         node: data.node || null,
       });
+      return;
+    }
+
+    if (data.status === 'cold_starting' && data.jobId) {
+      state.pendingDispatch = {
+        gameId: experience.id,
+        region: expRegion,
+        reservationId: data.reservationId || null,
+        jobId: data.jobId,
+        job: data.job || null,
+      };
+      if (data.job) renderColdStartBanner(data.job);
+      startJobPolling(data.jobId, experience);
+      showToast(`Starting on-demand GPU for ${experience.title}...`);
       return;
     }
 
@@ -602,6 +777,7 @@ function renderRegionSelector() {
 
   els.regionGrid.querySelectorAll('[data-region]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      state.userPickedRegion = true;
       state.selectedRegion = btn.dataset.region;
       renderRegionSelector();
       renderPoolStrip();
@@ -671,6 +847,15 @@ async function runRegionPingTests() {
 
   state.pingInProgress = false;
   if (els.regionRetestBtn) els.regionRetestBtn.disabled = false;
+  if (!state.userPickedRegion) {
+    const best = getLowestPingRegion(true) || getLowestPingRegion(false);
+    if (best && best.region.id !== state.selectedRegion) {
+      state.selectedRegion = best.region.id;
+      updateLibrarySubtitle();
+      syncGenreFilters(getExperiencesInRegion(state.selectedRegion));
+      renderCards();
+    }
+  }
   renderRegionSelector();
 }
 
@@ -748,6 +933,11 @@ function renderStatusHeader(data) {
   renderRegionSelector();
   updateLibrarySubtitle();
 
+  if (state.pendingDispatch?.job) {
+    renderColdStartBanner(state.pendingDispatch.job);
+    return;
+  }
+
   const activeSwitchId = state.pendingDispatch?.gameId || summary.switchingTo;
   if (activeSwitchId) {
     const target = state.experiences.find((item) => item.id === activeSwitchId);
@@ -819,6 +1009,8 @@ function statusBadgeHtml(experience) {
       return experience.willOverflowOnLaunch
         ? '<span class="badge badge--available">Overflow Ready</span>'
         : '<span class="badge badge--available">Ready</span>';
+    case 'standby':
+      return '<span class="badge badge--standby">Standby · On-Demand</span>';
     case 'busy':
       return '<span class="badge badge--busy">All GPUs Busy</span>';
     default:
@@ -890,8 +1082,9 @@ function renderCards() {
       } else if (experience.status === 'busy') {
         actionHtml = '<button class="btn btn-disabled" disabled>All GPUs Busy</button>';
       } else if (experience.canLaunch) {
+        const launchLabel = experience.status === 'standby' ? 'Start &amp; Play' : 'Launch &amp; Play';
         actionHtml = `<button class="btn btn-secondary" data-action="dispatch" data-id="${escapeHtml(experience.id)}" data-region="${escapeHtml(expRegion)}">
-            Launch &amp; Play
+            ${launchLabel}
           </button>`;
       }
 
@@ -907,6 +1100,8 @@ function renderCards() {
         footerMeta = experience.willOverflowOnLaunch && experience.overflowPoolLabel
           ? `Overflow to ${experience.overflowPoolLabel}`
           : `${cap.free ?? 1} free GPU available`;
+      } else if (experience.status === 'standby') {
+        footerMeta = `${cap.total ?? 1} on-demand GPU zone${(cap.total ?? 1) === 1 ? '' : 's'} · auto-starts`;
       } else if (experience.status === 'busy') {
         footerMeta = `${cap.online ?? 0}/${cap.total ?? 0} GPUs in use (1:1)`;
       }
@@ -994,6 +1189,111 @@ function checkPendingDispatchReady() {
   }
 }
 
+function formatElapsedShort(isoTs) {
+  if (!isoTs) return '';
+  const sec = Math.max(0, Math.floor((Date.now() - Date.parse(isoTs)) / 1000));
+  if (Number.isNaN(sec)) return '';
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs}h ${mins % 60}m`;
+}
+
+let guestNameSynced = false;
+
+function renderLobby(lobby) {
+  if (!lobby) return;
+  const members = Array.isArray(lobby.members) ? lobby.members : [];
+  const playing = members.filter((m) => m.status === 'playing');
+  const browsing = members.filter((m) => m.status !== 'playing');
+
+  if (els.lobbyPillText) {
+    const parts = [`${lobby.onlineCount || members.length} Online`];
+    if (playing.length > 0) parts.push(`${playing.length} Playing`);
+    els.lobbyPillText.textContent = parts.join(' · ');
+  }
+
+  if (els.lobbySummary) {
+    const parts = [`${lobby.onlineCount || members.length} online`];
+    if (playing.length > 0) parts.push(`${playing.length} playing`);
+    if (lobby.launchingCount > 0) parts.push(`${lobby.launchingCount} launching`);
+    els.lobbySummary.textContent = parts.join(' · ');
+  }
+
+  if (els.lobbyEditNameBtn) {
+    els.lobbyEditNameBtn.classList.toggle('hidden', !Boolean(lobby.publicMode));
+  }
+
+  if (lobby.publicMode && !guestNameSynced) {
+    guestNameSynced = true;
+    const saved = (localStorage.getItem('ps_lobby_name') || '').trim();
+    if (saved && saved !== lobby.selfDisplayName) {
+      fetch('/api/lobby/name', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: saved }),
+      }).catch(() => {});
+    }
+  }
+
+  if (els.lobbyPlayingCount) els.lobbyPlayingCount.textContent = String(playing.length);
+  if (els.lobbyBrowsingCount) els.lobbyBrowsingCount.textContent = String(browsing.length);
+
+  if (els.lobbyPlayingList) {
+    if (playing.length === 0) {
+      els.lobbyPlayingList.innerHTML = '<li class="lobby-empty">No active streams right now.</li>';
+    } else {
+      els.lobbyPlayingList.innerHTML = playing
+        .map((m) => {
+          const elapsed = formatElapsedShort(m.startedAt);
+          const regMeta = m.region ? getRegionMeta(m.region).name : '';
+          const metaParts = [m.experienceTitle || 'Streaming', regMeta, elapsed].filter(Boolean);
+          return `
+            <li class="lobby-item lobby-item--playing">
+              <div class="lobby-avatar">${escapeHtml(m.initial)}<span class="lobby-status-dot lobby-status-dot--playing"></span></div>
+              <div class="lobby-item-body">
+                <div class="lobby-item-name">
+                  <span>${escapeHtml(m.name)}</span>
+                  ${m.isSelf ? '<span class="lobby-you-tag">You</span>' : ''}
+                </div>
+                <div class="lobby-item-meta">${escapeHtml(metaParts.join(' · '))}</div>
+              </div>
+            </li>`;
+        })
+        .join('');
+    }
+  }
+
+  if (els.lobbyBrowsingList) {
+    if (browsing.length === 0) {
+      els.lobbyBrowsingList.innerHTML = '<li class="lobby-empty">No one else in lobby.</li>';
+    } else {
+      els.lobbyBrowsingList.innerHTML = browsing
+        .map((m) => {
+          const isLaunching = m.status === 'launching';
+          const dotCls = isLaunching ? 'lobby-status-dot--launching' : '';
+          const itemCls = isLaunching ? 'lobby-item--launching' : '';
+          const statusTxt = isLaunching
+            ? `Launching ${m.experienceTitle || 'experience'}${m.region ? ` (${getRegionMeta(m.region).name})` : ''}...`
+            : 'In lobby';
+          return `
+            <li class="lobby-item ${itemCls}">
+              <div class="lobby-avatar">${escapeHtml(m.initial)}<span class="lobby-status-dot ${dotCls}"></span></div>
+              <div class="lobby-item-body">
+                <div class="lobby-item-name">
+                  <span>${escapeHtml(m.name)}</span>
+                  ${m.isSelf ? '<span class="lobby-you-tag">You</span>' : ''}
+                </div>
+                <div class="lobby-item-meta">${escapeHtml(statusTxt)}</div>
+              </div>
+            </li>`;
+        })
+        .join('');
+    }
+  }
+}
+
 async function fetchExperiences() {
   try {
     const res = await fetch('/api/experiences', { cache: 'no-store' });
@@ -1005,6 +1305,7 @@ async function fetchExperiences() {
     state.summary = data.summary || {};
 
     renderStatusHeader(data);
+    renderLobby(data.lobby);
     syncGenreFilters(getExperiencesInRegion(state.selectedRegion));
     renderCards();
     checkPendingDispatchReady();
@@ -1135,7 +1436,44 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
+els.lobbyPill?.addEventListener('click', () => {
+  els.lobbyPanel?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+});
+
+els.lobbyEditNameBtn?.addEventListener('click', () => {
+  if (!els.lobbyNameForm) return;
+  els.lobbyNameForm.classList.toggle('hidden');
+  if (!els.lobbyNameForm.classList.contains('hidden')) {
+    els.lobbyNameInput.value = localStorage.getItem('ps_lobby_name') || '';
+    els.lobbyNameInput.focus();
+  }
+});
+
+els.lobbyNameForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = (els.lobbyNameInput?.value || '').trim().slice(0, 24);
+  try {
+    const res = await fetch('/api/lobby/name', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    if (res.ok) {
+      if (name) localStorage.setItem('ps_lobby_name', name);
+      else localStorage.removeItem('ps_lobby_name');
+      els.lobbyNameForm.classList.add('hidden');
+      showToast(name ? `Display name set to "${name}".` : 'Display name reset.');
+      fetchExperiences();
+    }
+  } catch {
+    showToast('Could not update display name.');
+  }
+});
+
 window.addEventListener('pagehide', () => {
+  if (navigator.sendBeacon) {
+    navigator.sendBeacon('/api/lobby/leave');
+  }
   if (state.activeSession?.reservationId) {
     releaseReservation(state.activeSession.reservationId, true);
   }

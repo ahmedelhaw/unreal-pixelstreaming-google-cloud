@@ -15,7 +15,6 @@ locals {
     # G4 Fractional vGPU — built-in RTX PRO 6000 vGPU + built-in vWS license (do NOT attach guest_accelerator)
     "g4-standard-6"  = { count = 1, attach_accelerator = false, family = "g4", accel_std = "built-in-vgpu-vws", accel_vws = "built-in-vgpu-vws", default_disk_type = "hyperdisk-balanced", gpu_label = "RTX PRO 6000 (1/8 vGPU)" }
     "g4-standard-12" = { count = 1, attach_accelerator = false, family = "g4", accel_std = "built-in-vgpu-vws", accel_vws = "built-in-vgpu-vws", default_disk_type = "hyperdisk-balanced", gpu_label = "RTX PRO 6000 (1/4 vGPU)" }
-    "g4-standard-24" = { count = 1, attach_accelerator = false, family = "g4", accel_std = "built-in-vgpu-vws", accel_vws = "built-in-vgpu-vws", default_disk_type = "hyperdisk-balanced", gpu_label = "RTX PRO 6000 (1/2 vGPU)" }
 
     # G4 Full-Card — NVIDIA RTX PRO 6000 Blackwell (96 GB VRAM/GPU); requires hyperdisk-balanced + gVNIC
     "g4-standard-48"  = { count = 1, attach_accelerator = true, family = "g4", accel_std = "nvidia-rtx-pro-6000", accel_vws = "nvidia-rtx-pro-6000-vws", default_disk_type = "hyperdisk-balanced", gpu_label = "RTX PRO 6000" }
@@ -52,9 +51,14 @@ locals {
       default_game   = local.default_game.id
     }
   }
+}
 
-  # Flatten pools into per-VM node descriptors (key = "<pool>-<index>", e.g. "g4-1", "g2-1", "g4-eu-1").
-  # "g4-1" preserves the legacy GCP resource names so existing deployments migrate in-place via `moved`.
+locals {
+  resolved_pool_machine_types = {
+    for pool_name, pool in local.effective_gpu_pools : pool_name => pool.machine_type
+  }
+
+  # Flatten pools into per-VM node descriptors (key = "<pool>-<index>", e.g. "g4-1", "g2-1", "g4-euw4-ai1a-1").
   gpu_nodes_list = flatten([
     for pool_name in sort(keys(local.effective_gpu_pools)) : [
       for idx in range(1, local.effective_gpu_pools[pool_name].count + 1) : {
@@ -62,17 +66,17 @@ locals {
         pool               = pool_name
         index              = idx
         is_primary         = (pool_name == "g4" && idx == 1)
-        display_name       = local.effective_gpu_pools[pool_name].display_name != "" ? local.effective_gpu_pools[pool_name].display_name : "${upper(pool_name)} · ${local.gpu_machine_specs[local.effective_gpu_pools[pool_name].machine_type].gpu_label}"
-        machine_type       = local.effective_gpu_pools[pool_name].machine_type
+        display_name       = local.effective_gpu_pools[pool_name].display_name != "" ? local.effective_gpu_pools[pool_name].display_name : "${upper(pool_name)} · ${local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].gpu_label}"
+        machine_type       = local.resolved_pool_machine_types[pool_name]
         zone               = local.effective_gpu_pools[pool_name].zone != "" ? local.effective_gpu_pools[pool_name].zone : var.zone
         region             = join("-", slice(split("-", local.effective_gpu_pools[pool_name].zone != "" ? local.effective_gpu_pools[pool_name].zone : var.zone), 0, 2))
         vws                = local.effective_gpu_pools[pool_name].vws
-        attach_accelerator = local.gpu_machine_specs[local.effective_gpu_pools[pool_name].machine_type].attach_accelerator
-        gpu_count          = local.gpu_machine_specs[local.effective_gpu_pools[pool_name].machine_type].count
-        gpu_label          = local.gpu_machine_specs[local.effective_gpu_pools[pool_name].machine_type].gpu_label
-        accel_type         = local.effective_gpu_pools[pool_name].vws ? local.gpu_machine_specs[local.effective_gpu_pools[pool_name].machine_type].accel_vws : local.gpu_machine_specs[local.effective_gpu_pools[pool_name].machine_type].accel_std
+        attach_accelerator = local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].attach_accelerator
+        gpu_count          = local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].count
+        gpu_label          = local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].gpu_label
+        accel_type         = local.effective_gpu_pools[pool_name].vws ? local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].accel_vws : local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].accel_std
         boot_disk_gb       = local.effective_gpu_pools[pool_name].boot_disk_gb
-        boot_disk_type     = local.effective_gpu_pools[pool_name].boot_disk_type != "" ? local.effective_gpu_pools[pool_name].boot_disk_type : local.gpu_machine_specs[local.effective_gpu_pools[pool_name].machine_type].default_disk_type
+        boot_disk_type     = local.effective_gpu_pools[pool_name].boot_disk_type != "" ? local.effective_gpu_pools[pool_name].boot_disk_type : local.gpu_machine_specs[local.resolved_pool_machine_types[pool_name]].default_disk_type
         desired_status     = local.effective_gpu_pools[pool_name].desired_status
         default_game = (
           local.effective_gpu_pools[pool_name].default_game != "" && contains(keys(local.games_by_id), local.effective_gpu_pools[pool_name].default_game)
@@ -98,26 +102,13 @@ locals {
   }
 
   primary_gpu_node_key = contains(keys(local.gpu_nodes), "g4-1") ? "g4-1" : (length(local.gpu_nodes_list) > 0 ? local.gpu_nodes_list[0].key : null)
-}
 
-# Seamless state migration from legacy single-GPU resources to heterogeneous pool map (0 destroys).
-moved {
-  from = google_compute_address.gpu_public
-  to   = google_compute_address.gpu_pool_public["g4-1"]
-}
-
-moved {
-  from = google_compute_address.gpu_internal
-  to   = google_compute_address.gpu_pool_internal["g4-1"]
-}
-
-moved {
-  from = google_compute_instance.gpu
-  to   = google_compute_instance.gpu_pool["g4-1"]
+  # When lazy_create_gpu_vms = true, Terraform does not pre-create VMs or static IPs.
+  precreated_gpu_nodes = var.lazy_create_gpu_vms ? {} : local.gpu_nodes
 }
 
 resource "google_compute_address" "gpu_pool_public" {
-  for_each = local.gpu_nodes
+  for_each = local.precreated_gpu_nodes
 
   name   = local.gpu_node_names[each.key].public_ip
   region = each.value.region
@@ -125,9 +116,9 @@ resource "google_compute_address" "gpu_pool_public" {
   depends_on = [google_project_service.apis]
 }
 
-# Static internal IP per GPU node in its own regional subnet (reached privately via global VPC).
+# Static internal IP per GPU node in its own regional subnet (only when pre-created).
 resource "google_compute_address" "gpu_pool_internal" {
-  for_each = local.gpu_nodes
+  for_each = local.precreated_gpu_nodes
 
   name         = local.gpu_node_names[each.key].internal_ip
   region       = each.value.region
@@ -195,8 +186,20 @@ resource "google_storage_bucket_iam_member" "gpu_bucket_viewer" {
   member = "serviceAccount:${google_service_account.gpu.email}"
 }
 
+# Upload VM bootstrap scripts to the single GCS bucket so the Cloud Run gateway can inject
+# them when lazy-creating GPU VMs on first use.
+resource "google_storage_bucket_object" "vm_bootstrap_scripts" {
+  for_each = toset(["windows-bootstrap.ps1", "launch-game.ps1", "streamer-bridge.ps1"])
+
+  name   = "vm-bootstrap/${each.value}"
+  bucket = var.unreal_builds_bucket
+  source = "${path.module}/scripts/${each.value}"
+
+  depends_on = [google_project_service.apis]
+}
+
 resource "google_compute_instance" "gpu_pool" {
-  for_each = local.gpu_nodes
+  for_each = local.precreated_gpu_nodes
 
   name         = local.gpu_node_names[each.key].vm
   zone         = each.value.zone

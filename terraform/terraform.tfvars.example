@@ -37,18 +37,18 @@ extra_subnets = {
 }
 
 # Heterogeneous multi-region GPU rendering pools
-#   - g4    (us-east4-b):        g4-standard-48 (1x RTX PRO 6000 vWS) -> Tensor Spaces
-#   - g2    (us-east4-b):        g2-standard-8  (1x NVIDIA L4 vWS)    -> Basic sample
-#   - g4-eu (europe-west4-ai1a): g4-standard-24 (1/2 RTX PRO 6000 vGPU, built-in vWS) -> Tensor Spaces
+#   - g4    (us-east4-b):      g4-standard-48 (1x RTX PRO 6000 vWS) -> Tensor Spaces
+#   - g2    (us-east4-b):      g2-standard-8  (1x NVIDIA L4 vWS)    -> Basic sample
+#   - g4-eu (europe-west4-a):  g4-standard-48 (1x RTX PRO 6000 vWS) -> Tensor Spaces
 gpu_pools = {
   g4 = {
     display_name   = "G4 · RTX PRO 6000"
     machine_type   = "g4-standard-48"
     count          = 1
     vws            = true
-    boot_disk_gb   = 200
+    boot_disk_gb   = 100
     boot_disk_type = "hyperdisk-balanced"
-    desired_status = "RUNNING"
+    desired_status = "TERMINATED"
     default_game   = "unreal-demo"
   }
   g2 = {
@@ -56,20 +56,20 @@ gpu_pools = {
     machine_type   = "g2-standard-8"
     count          = 1
     vws            = true
-    boot_disk_gb   = 200
+    boot_disk_gb   = 100
     boot_disk_type = "pd-ssd"
-    desired_status = "RUNNING"
+    desired_status = "TERMINATED"
     default_game   = "unreal-demo-2"
   }
   g4-eu = {
-    display_name   = "G4 vGPU · EU"
-    machine_type   = "g4-standard-24"
-    zone           = "europe-west4-ai1a"
+    display_name   = "G4 · EU"
+    machine_type   = "g4-standard-48"
+    zone           = "europe-west4-a"
     count          = 1
     vws            = true
-    boot_disk_gb   = 200
+    boot_disk_gb   = 100
     boot_disk_type = "hyperdisk-balanced"
-    desired_status = "RUNNING"
+    desired_status = "TERMINATED"
     default_game   = "unreal-demo"
   }
 }

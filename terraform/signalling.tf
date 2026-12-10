@@ -152,6 +152,45 @@ resource "google_storage_bucket_iam_member" "wilbur_bucket_viewer" {
   member = "serviceAccount:${google_service_account.wilbur.email}"
 }
 
+# Least-privilege custom role for on-demand GPU VM lazy creation, start, stop, and status inspection
+# (no delete permissions, no org-level policy changes).
+resource "google_project_iam_custom_role" "wilbur_vm_operator" {
+  project     = var.project_id
+  role_id     = "${replace(var.name_prefix, "-", "_")}_gateway_vm_operator"
+  title       = "Pixel Streaming Gateway VM Operator"
+  description = "Least-privilege role allowing the Cloud Run gateway to create, start, stop, and inspect GPU VMs on demand (no delete)."
+  permissions = [
+    "compute.instances.get",
+    "compute.instances.create",
+    "compute.instances.start",
+    "compute.instances.stop",
+    "compute.instances.setMetadata",
+    "compute.instances.setTags",
+    "compute.instances.setLabels",
+    "compute.instances.setServiceAccount",
+    "compute.disks.create",
+    "compute.subnetworks.use",
+    "compute.subnetworks.useExternalIp",
+    "compute.images.useReadOnly",
+    "compute.zoneOperations.get",
+  ]
+
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_project_iam_member" "wilbur_vm_operator" {
+  project = var.project_id
+  role    = google_project_iam_custom_role.wilbur_vm_operator.id
+  member  = "serviceAccount:${google_service_account.wilbur.email}"
+}
+
+# Allow the gateway to attach ONLY the dedicated pixelstreaming-gpu service account when creating VMs.
+resource "google_service_account_iam_member" "wilbur_act_as_gpu" {
+  service_account_id = google_service_account.gpu.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.wilbur.email}"
+}
+
 # ---------------------------------------------------------------------------
 # Locals for Image URI, Games Catalog & IAP Allowlist
 # ---------------------------------------------------------------------------
@@ -195,19 +234,29 @@ locals {
 
   gpu_bridge_targets = [
     for k in sort(keys(local.gpu_nodes)) : {
-      key           = k
-      name          = local.gpu_node_names[k].vm
-      pool          = local.gpu_nodes[k].pool
-      poolLabel     = local.gpu_nodes[k].display_name
-      machineType   = local.gpu_nodes[k].machine_type
-      gpuLabel      = local.gpu_nodes[k].gpu_label
-      region        = local.gpu_nodes[k].region
-      zone          = local.gpu_nodes[k].zone
-      defaultGameId = local.gpu_nodes[k].default_game.id
-      internalIp    = google_compute_address.gpu_pool_internal[k].address
-      publicIp      = google_compute_address.gpu_pool_public[k].address
-      bridgePort    = 8890
-      url           = "http://${google_compute_address.gpu_pool_internal[k].address}:8890"
+      key                   = k
+      name                  = local.gpu_node_names[k].vm
+      pool                  = local.gpu_nodes[k].pool
+      poolLabel             = local.gpu_nodes[k].display_name
+      machineType           = local.gpu_nodes[k].machine_type
+      gpuLabel              = local.gpu_nodes[k].gpu_label
+      region                = local.gpu_nodes[k].region
+      zone                  = local.gpu_nodes[k].zone
+      subnetwork            = local.subnets_by_region[local.gpu_nodes[k].region]
+      attachAccelerator     = local.gpu_nodes[k].attach_accelerator
+      accelType             = local.gpu_nodes[k].accel_type
+      gpuCount              = local.gpu_nodes[k].gpu_count
+      bootDiskGb            = local.gpu_nodes[k].boot_disk_gb
+      bootDiskType          = local.gpu_nodes[k].boot_disk_type
+      defaultGameId         = local.gpu_nodes[k].default_game.id
+      defaultGameGcsUri     = "gs://${var.unreal_builds_bucket}/${trimprefix(local.gpu_nodes[k].default_game.gcs_object, "/")}"
+      defaultGameResolution = local.gpu_nodes[k].default_game.resolution
+      defaultGameCodec      = local.gpu_nodes[k].default_game.codec
+      defaultGameExtraArgs  = local.gpu_nodes[k].default_game.extra_args
+      internalIp            = contains(keys(google_compute_address.gpu_pool_internal), k) ? google_compute_address.gpu_pool_internal[k].address : ""
+      publicIp              = contains(keys(google_compute_address.gpu_pool_public), k) ? google_compute_address.gpu_pool_public[k].address : ""
+      bridgePort            = 8890
+      url                   = contains(keys(google_compute_address.gpu_pool_internal), k) ? "http://${google_compute_address.gpu_pool_internal[k].address}:8890" : ""
     }
   ]
 }
@@ -241,7 +290,7 @@ resource "terraform_data" "wilbur_image_build" {
 # ---------------------------------------------------------------------------
 
 resource "google_cloud_run_v2_service" "wilbur" {
-  name                 = "${var.name_prefix}-wilbur"
+  name                 = var.name_prefix
   location             = var.region
   ingress              = "INGRESS_TRAFFIC_ALL"
   launch_stage         = "BETA"
@@ -297,6 +346,54 @@ resource "google_cloud_run_v2_service" "wilbur" {
       env {
         name  = "SERVER_REGION"
         value = var.region
+      }
+      env {
+        name  = "GCP_PROJECT_ID"
+        value = var.project_id
+      }
+      env {
+        name  = "ON_DEMAND_GPU_MODE"
+        value = var.on_demand_gpu_mode ? "true" : "false"
+      }
+      env {
+        name  = "PREFER_SPOT_GPUS"
+        value = var.prefer_spot_gpus ? "true" : "false"
+      }
+      env {
+        name  = "GPU_IDLE_STOP_MINUTES"
+        value = tostring(var.gpu_idle_stop_minutes)
+      }
+      env {
+        name  = "GPU_SERVICE_ACCOUNT"
+        value = google_service_account.gpu.email
+      }
+      env {
+        name  = "GPU_NETWORK_TAG"
+        value = local.tag_gpu
+      }
+      env {
+        name  = "GPU_WINDOWS_IMAGE"
+        value = var.windows_image
+      }
+      env {
+        name  = "GPU_DRIVER_INSTALLER_URL"
+        value = var.gpu_driver_installer_url
+      }
+      env {
+        name  = "GPU_ADMIN_USERNAME"
+        value = var.windows_admin_username
+      }
+      env {
+        name  = "GPU_ADMIN_PASSWORD_SECRET"
+        value = "projects/${var.project_id}/secrets/${google_secret_manager_secret.windows_admin_password.secret_id}/versions/latest"
+      }
+      env {
+        name  = "GPU_BRIDGE_SECRET"
+        value = "projects/${var.project_id}/secrets/${google_secret_manager_secret.streamer_bridge_token.secret_id}/versions/latest"
+      }
+      env {
+        name  = "GPU_VPC_CIDRS"
+        value = join(",", local.all_subnet_cidrs)
       }
       env {
         name  = "UNREAL_BUILDS_BUCKET"
@@ -449,7 +546,10 @@ resource "google_cloud_run_v2_service" "wilbur" {
     google_secret_manager_secret_iam_member.wilbur_bridge_token,
     google_secret_manager_secret_iam_member.wilbur_admin_token,
     google_project_iam_member.wilbur_log_writer,
+    google_project_iam_member.wilbur_vm_operator,
+    google_service_account_iam_member.wilbur_act_as_gpu,
     google_storage_bucket_iam_member.wilbur_bucket_viewer,
+    google_storage_bucket_object.vm_bootstrap_scripts,
   ]
 }
 

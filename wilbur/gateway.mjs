@@ -48,8 +48,24 @@ const GCS_ASSET_MAX_CACHE_BYTES = 64 * 1024 * 1024;
 
 const CONNECT_RESERVATION_TTL_MS = 35_000;
 const SWITCH_RESERVATION_TTL_MS = 300_000;
+const COLD_START_RESERVATION_TTL_MS = 600_000;
+const LOBBY_PRESENCE_TTL_MS = 30_000;
 const MAX_AUDIT_EVENTS = 300;
 const MAX_RECENT_SESSIONS = 100;
+
+const GCP_PROJECT_ID = (process.env.GCP_PROJECT_ID || '').trim();
+const ON_DEMAND_GPU_MODE = (process.env.ON_DEMAND_GPU_MODE || 'false').toLowerCase() === 'true';
+const PREFER_SPOT_GPUS = (process.env.PREFER_SPOT_GPUS || 'true').toLowerCase() === 'true';
+const GPU_IDLE_STOP_MINUTES = Math.max(0, Number.parseInt(process.env.GPU_IDLE_STOP_MINUTES || '15', 10) || 0);
+const GPU_IDLE_STOP_MS = GPU_IDLE_STOP_MINUTES * 60 * 1000;
+const GPU_SERVICE_ACCOUNT = (process.env.GPU_SERVICE_ACCOUNT || '').trim();
+const GPU_NETWORK_TAG = (process.env.GPU_NETWORK_TAG || 'pixelstreaming-gpu').trim();
+const GPU_WINDOWS_IMAGE = (process.env.GPU_WINDOWS_IMAGE || 'windows-cloud/windows-2025').trim();
+const GPU_DRIVER_INSTALLER_URL = (process.env.GPU_DRIVER_INSTALLER_URL || '').trim();
+const GPU_ADMIN_USERNAME = (process.env.GPU_ADMIN_USERNAME || 'pixeladmin').trim();
+const GPU_ADMIN_PASSWORD_SECRET = (process.env.GPU_ADMIN_PASSWORD_SECRET || '').trim();
+const GPU_BRIDGE_SECRET = (process.env.GPU_BRIDGE_SECRET || '').trim();
+const GPU_VPC_CIDRS = (process.env.GPU_VPC_CIDRS || '').trim();
 
 const ENFORCE_IAP_HEADER = (process.env.ENFORCE_IAP_HEADER || 'false').toLowerCase() === 'true';
 const IS_CLOUD_RUN = Boolean((process.env.K_SERVICE || '').trim());
@@ -121,10 +137,10 @@ const GPU_BRIDGE_TARGETS = parseJsonEnv('GPU_BRIDGE_TARGETS_JSON', [])
         url: entry,
       };
     }
-    if (!entry || !entry.url) return null;
+    if (!entry || (!entry.url && !entry.name && !entry.key)) return null;
     const key = entry.key || entry.name || `gpu-${idx + 1}`;
     const pool = entry.pool || 'default';
-    const parsed = parseBridgeEndpoint(entry.url);
+    const parsed = entry.url ? parseBridgeEndpoint(entry.url) : { host: '', port: 8890 };
     const zone = (entry.zone || '').trim();
     return {
       key,
@@ -135,11 +151,21 @@ const GPU_BRIDGE_TARGETS = parseJsonEnv('GPU_BRIDGE_TARGETS_JSON', [])
       gpuLabel: entry.gpuLabel || '',
       region: (entry.region || inferRegionFromZone(zone) || SERVER_REGION).trim(),
       zone,
+      subnetwork: (entry.subnetwork || '').trim(),
+      attachAccelerator: Boolean(entry.attachAccelerator),
+      accelType: (entry.accelType || '').trim(),
+      gpuCount: Number.parseInt(String(entry.gpuCount || 1), 10) || 1,
+      bootDiskGb: Number.parseInt(String(entry.bootDiskGb || 100), 10) || 100,
+      bootDiskType: (entry.bootDiskType || 'hyperdisk-balanced').trim(),
       defaultGameId: (entry.defaultGameId || '').trim(),
+      defaultGameGcsUri: (entry.defaultGameGcsUri || '').trim(),
+      defaultGameResolution: (entry.defaultGameResolution || '1920x1080').trim(),
+      defaultGameCodec: (entry.defaultGameCodec || 'H264').trim(),
+      defaultGameExtraArgs: (entry.defaultGameExtraArgs || '').trim(),
       internalIp: (entry.internalIp || parsed.host || '').trim(),
       publicIp: (entry.publicIp || '').trim(),
       bridgePort: Number.parseInt(String(entry.bridgePort || parsed.port || 8890), 10) || 8890,
-      url: entry.url,
+      url: (entry.url || '').trim(),
     };
   })
   .filter(Boolean);
@@ -230,11 +256,19 @@ function recordUserActivity(user, req, { isPageVisit = false, isApi = false } = 
       lastExperienceId: '',
       lastExperienceTitle: '',
       lastNodeKey: '',
+      lastLobbyPingMs: 0,
+      leftLobbyAtMs: 0,
+      displayName: '',
     };
     authenticatedUsers.set(user.email, rec);
   }
 
   rec.lastSeen = now;
+  const reqPath = (req.url || '/').split('?')[0];
+  if (reqPath !== '/api/lobby/leave') {
+    rec.lastLobbyPingMs = Date.now();
+    rec.leftLobbyAtMs = 0;
+  }
   rec.lastIp = ip;
   if (ip) rec.ips.add(ip);
   if (ua) {
@@ -462,8 +496,7 @@ function secureTokenEqual(a, b) {
 }
 
 function startGpuBridgeLoop(target) {
-  const baseUrl = target.url.replace(/\/+$/, '');
-  const wsUrl = baseUrl.replace(/^http/i, 'ws') + '/bridge';
+  const initialBaseUrl = (target.url || '').replace(/\/+$/, '');
   const state = {
     key: target.key,
     name: target.name,
@@ -473,11 +506,23 @@ function startGpuBridgeLoop(target) {
     gpuLabel: target.gpuLabel,
     region: target.region || SERVER_REGION,
     zone: target.zone,
+    subnetwork: target.subnetwork || '',
+    attachAccelerator: Boolean(target.attachAccelerator),
+    accelType: target.accelType || '',
+    gpuCount: target.gpuCount || 1,
+    bootDiskGb: target.bootDiskGb || 100,
+    bootDiskType: target.bootDiskType || 'hyperdisk-balanced',
     defaultGameId: target.defaultGameId || '',
+    defaultGameGcsUri: target.defaultGameGcsUri || '',
+    defaultGameResolution: target.defaultGameResolution || '1920x1080',
+    defaultGameCodec: target.defaultGameCodec || 'H264',
+    defaultGameExtraArgs: target.defaultGameExtraArgs || '',
     internalIp: target.internalIp,
     publicIp: target.publicIp,
-    bridgePort: target.bridgePort,
-    url: baseUrl,
+    bridgePort: target.bridgePort || 8890,
+    url: initialBaseUrl,
+    gceStatus: initialBaseUrl ? 'UNKNOWN' : 'NOT_CREATED',
+    provisioningModel: '',
     online: false,
     bridgeConnected: false,
     unrealConnected: false,
@@ -485,14 +530,17 @@ function startGpuBridgeLoop(target) {
     activeStreamerId: '',
     switchingTo: '',
     switchingStreamerId: '',
-    statusMessage: 'Connecting to GPU VM...',
+    statusMessage: initialBaseUrl ? 'Connecting to GPU VM...' : 'Standby (on-demand)',
     gpuName: target.gpuLabel || '',
     lastSeen: null,
+    lastActiveAt: 0,
     lastStatusUpdatedAt: '',
     switchGraceUntil: 0,
     switchPrevUpdatedAt: '',
     switchPrevStatusMsg: '',
     switchInFlight: false,
+    coldStartInFlight: false,
+    stoppingInFlight: false,
     reservation: null,
   };
   gpuBridgeState.set(target.key, state);
@@ -502,6 +550,17 @@ function startGpuBridgeLoop(target) {
 
   const pollStatus = async () => {
     if (shuttingDown) return;
+    const baseUrl = (state.url || '').replace(/\/+$/, '');
+    if (!baseUrl) {
+      state.online = false;
+      state.unrealConnected = false;
+      state.statusMessage =
+        state.gceStatus === 'NOT_CREATED'
+          ? 'Standby (creates on first launch)'
+          : 'Standby (VM stopped)';
+      if (!shuttingDown) setTimeout(pollStatus, 5000);
+      return;
+    }
     try {
       const res = await fetch(`${baseUrl}/status`, {
         headers: STREAMER_BRIDGE_TOKEN ? { Authorization: `Bearer ${STREAMER_BRIDGE_TOKEN}` } : {},
@@ -510,7 +569,12 @@ function startGpuBridgeLoop(target) {
       if (res.ok) {
         const data = await res.json();
         const now = Date.now();
+        const wasOffline = !state.online;
         state.online = true;
+        state.stoppingInFlight = false;
+        if (wasOffline || !state.lastActiveAt) {
+          state.lastActiveAt = now;
+        }
         state.unrealConnected = Boolean(data.unrealConnected);
         state.activeGameId = data.activeGameId || '';
         state.activeStreamerId = data.activeStreamerId || '';
@@ -566,7 +630,7 @@ function startGpuBridgeLoop(target) {
     } catch {
       state.online = false;
       state.unrealConnected = false;
-      state.statusMessage = 'GPU VM stopped or booting';
+      state.statusMessage = state.coldStartInFlight ? 'Booting GPU VM...' : 'GPU VM stopped or booting';
       if (activeGpuWs && activeGpuWs.readyState === WebSocket.OPEN) {
         console.warn(`[bridge:${target.key}] GPU VM unreachable; terminating stale bridge socket`);
         try { activeGpuWs.terminate(); } catch {}
@@ -579,10 +643,12 @@ function startGpuBridgeLoop(target) {
   let reconnectMs = 1500;
   const connectBridge = () => {
     if (shuttingDown) return;
-    if (!wilburReady) {
-      setTimeout(connectBridge, 1000);
+    const baseUrl = (state.url || '').replace(/\/+$/, '');
+    if (!wilburReady || !baseUrl || !state.online) {
+      setTimeout(connectBridge, 2000);
       return;
     }
+    const wsUrl = baseUrl.replace(/^http/i, 'ws') + '/bridge';
 
     const gpuWs = new WebSocket(wsUrl, {
       headers: STREAMER_BRIDGE_TOKEN ? { Authorization: `Bearer ${STREAMER_BRIDGE_TOKEN}` } : {},
@@ -774,7 +840,8 @@ function snapshotNodes(liveStreamers, userEmail = '') {
 
     // Reconcile reservation lease lifecycle
     if (node.reservation) {
-      if (!node.online || now >= node.reservation.expiresAt) {
+      const keepColdStart = node.coldStartInFlight && node.reservation.state === 'switching';
+      if ((!node.online && !keepColdStart) || now >= node.reservation.expiresAt) {
         node.reservation = null;
       } else if (node.reservation.state === 'connecting') {
         if (playersCount > 0) {
@@ -796,9 +863,13 @@ function snapshotNodes(liveStreamers, userEmail = '') {
 
     const activeReservation = node.reservation && now < node.reservation.expiresAt ? node.reservation : null;
     const reservedByMe = Boolean(activeReservation && userEmail && activeReservation.userEmail === userEmail);
-    const isSwitching = Boolean(node.switchingTo) || Boolean(activeReservation && activeReservation.state === 'switching');
+    const isSwitching = Boolean(node.switchingTo) || Boolean(activeReservation && activeReservation.state === 'switching') || Boolean(node.coldStartInFlight);
     const isOccupied = playersCount > 0 || Boolean(activeReservation) || isSwitching;
     const isFree = node.online && !isOccupied;
+
+    if (playersCount > 0 || activeReservation || isSwitching || node.coldStartInFlight) {
+      node.lastActiveAt = now;
+    }
 
     let status = 'offline';
     if (!node.online) {
@@ -1018,7 +1089,737 @@ async function triggerSwitchOnNode(
   }
 }
 
-async function dispatchExperience(game, user, req, requestedRegion = '') {
+// ---------------------------------------------------------------------------
+// 3b. Compute Engine On-Demand VM Lifecycle (Lazy Create, Spot -> On-Demand,
+//     Cold Start, Multi-Region Failover & 15-Min Idle Auto-Stop)
+// ---------------------------------------------------------------------------
+const dispatchJobs = new Map(); // jobId -> live cold-start / failover job
+let cachedBootstrapScripts = null;
+let cachedBootstrapScriptsAt = 0;
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resolveWindowsSourceImage(spec = '') {
+  const s = String(spec || 'windows-cloud/windows-2025').trim();
+  if (s.startsWith('projects/') || s.startsWith('https://')) return s;
+  const parts = s.split('/').filter(Boolean);
+  if (parts.length === 2) {
+    return `projects/${parts[0]}/global/images/family/${parts[1]}`;
+  }
+  return `projects/windows-cloud/global/images/family/${s}`;
+}
+
+async function fetchVmBootstrapScripts() {
+  const now = Date.now();
+  if (cachedBootstrapScripts && now - cachedBootstrapScriptsAt < 5 * 60 * 1000) {
+    return cachedBootstrapScripts;
+  }
+  if (!UNREAL_BUILDS_BUCKET) {
+    throw new Error('UNREAL_BUILDS_BUCKET is not configured; cannot fetch VM bootstrap scripts.');
+  }
+  const names = ['windows-bootstrap.ps1', 'launch-game.ps1', 'streamer-bridge.ps1'];
+  const fetched = {};
+  for (const name of names) {
+    const res = await fetchGcsAsset(`vm-bootstrap/${name}`);
+    if (!res?.entry?.body) {
+      throw new Error(`Missing gs://${UNREAL_BUILDS_BUCKET}/vm-bootstrap/${name}`);
+    }
+    fetched[name] = res.entry.body;
+  }
+  cachedBootstrapScripts = {
+    bootstrapText: fetched['windows-bootstrap.ps1'].toString('utf8'),
+    launchGameB64: fetched['launch-game.ps1'].toString('base64'),
+    streamerBridgeB64: fetched['streamer-bridge.ps1'].toString('base64'),
+  };
+  cachedBootstrapScriptsAt = now;
+  return cachedBootstrapScripts;
+}
+
+async function gceApiFetch(apiPath, { method = 'GET', body = null, timeoutMs = 20_000 } = {}) {
+  if (!GCP_PROJECT_ID) {
+    return { ok: false, status: 500, reason: 'NO_PROJECT_ID', detail: 'GCP_PROJECT_ID not configured.' };
+  }
+  const token = await getGcpAccessToken();
+  if (!token) {
+    return { ok: false, status: 500, reason: 'NO_GCP_TOKEN', detail: 'Could not obtain GCP access token.' };
+  }
+  const url = `https://compute.googleapis.com/compute/v1/projects/${encodeURIComponent(GCP_PROJECT_ID)}${apiPath}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  if (body !== null) headers['Content-Type'] = 'application/json';
+  try {
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {}
+    if (!res.ok) {
+      const errObj = json?.error?.errors?.[0] || {};
+      const reason = errObj.reason || json?.error?.status || `HTTP_${res.status}`;
+      const detail = json?.error?.message || text || `HTTP ${res.status}`;
+      return { ok: false, status: res.status, reason, detail, data: json };
+    }
+    return { ok: true, status: res.status, data: json };
+  } catch (err) {
+    return { ok: false, status: 0, reason: 'NETWORK_ERROR', detail: err.message };
+  }
+}
+
+async function gceGetInstance(zone, vmName) {
+  const res = await gceApiFetch(`/zones/${encodeURIComponent(zone)}/instances/${encodeURIComponent(vmName)}`);
+  if (!res.ok) {
+    if (res.status === 404) {
+      return { exists: false, status: 'NOT_CREATED', internalIp: '', publicIp: '', provisioningModel: '' };
+    }
+    return { exists: false, status: 'ERROR', error: res.detail, internalIp: '', publicIp: '', provisioningModel: '' };
+  }
+  const inst = res.data || {};
+  const nic = Array.isArray(inst.networkInterfaces) ? inst.networkInterfaces[0] : null;
+  const internalIp = nic?.networkIP || '';
+  const publicIp = nic?.accessConfigs?.[0]?.natIP || '';
+  const provisioningModel = (inst.scheduling?.provisioningModel || 'STANDARD').toUpperCase();
+  return {
+    exists: true,
+    status: (inst.status || 'UNKNOWN').toUpperCase(),
+    internalIp,
+    publicIp,
+    provisioningModel,
+  };
+}
+
+async function gceWaitZoneOperation(zone, opName, { maxWaitMs = 120_000 } = {}) {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    const res = await gceApiFetch(`/zones/${encodeURIComponent(zone)}/operations/${encodeURIComponent(opName)}`);
+    if (!res.ok) {
+      return { ok: false, reason: res.reason || 'OP_POLL_ERROR', detail: res.detail || 'Failed polling operation' };
+    }
+    const op = res.data || {};
+    if (op.status === 'DONE') {
+      if (op.error?.errors?.length > 0) {
+        const first = op.error.errors[0];
+        return {
+          ok: false,
+          reason: first.code || 'OPERATION_ERROR',
+          detail: first.message || first.code || 'Zone operation failed',
+        };
+      }
+      return { ok: true, data: op };
+    }
+    await sleepMs(2000);
+  }
+  return { ok: false, reason: 'OPERATION_TIMEOUT', detail: `Timed out waiting for GCE operation ${opName} in ${zone}` };
+}
+
+async function gceInsertInstance(node, game, { spot = true } = {}) {
+  let scripts;
+  try {
+    scripts = await fetchVmBootstrapScripts();
+  } catch (err) {
+    return { ok: false, reason: 'BOOTSTRAP_SCRIPTS_MISSING', detail: err.message };
+  }
+
+  const launchGame = game || GAMES_CATALOG.find((g) => g.id === node.defaultGameId) || GAMES_CATALOG[0];
+  const gameId = launchGame?.id || node.defaultGameId || 'unreal-demo';
+  const gcsUri = resolveGameGcsUri(launchGame || {}) || node.defaultGameGcsUri || '';
+  const resolution = launchGame?.resolution || node.defaultGameResolution || '1920x1080';
+  const codec = launchGame?.codec || node.defaultGameCodec || 'H264';
+  const extraArgs = launchGame?.extra_args || node.defaultGameExtraArgs || '';
+
+  const body = {
+    name: node.name,
+    machineType: `zones/${node.zone}/machineTypes/${node.machineType}`,
+    tags: { items: [GPU_NETWORK_TAG] },
+    labels: {
+      ps_pool: node.pool,
+      ps_mode: spot ? 'spot' : 'ondemand',
+    },
+    disks: [
+      {
+        boot: true,
+        autoDelete: true,
+        type: 'PERSISTENT',
+        initializeParams: {
+          sourceImage: resolveWindowsSourceImage(GPU_WINDOWS_IMAGE),
+          diskSizeGb: String(node.bootDiskGb || 100),
+          diskType: `zones/${node.zone}/diskTypes/${node.bootDiskType || 'hyperdisk-balanced'}`,
+        },
+      },
+    ],
+    networkInterfaces: [
+      {
+        subnetwork: node.subnetwork,
+        nicType: 'GVNIC',
+        accessConfigs: [
+          {
+            name: 'External NAT',
+            type: 'ONE_TO_ONE_NAT',
+          },
+        ],
+      },
+    ],
+    scheduling: spot
+      ? {
+          provisioningModel: 'SPOT',
+          instanceTerminationAction: 'STOP',
+          onHostMaintenance: 'TERMINATE',
+          automaticRestart: false,
+        }
+      : {
+          provisioningModel: 'STANDARD',
+          onHostMaintenance: 'TERMINATE',
+          automaticRestart: true,
+        },
+    shieldedInstanceConfig: {
+      enableSecureBoot: false,
+      enableVtpm: true,
+      enableIntegrityMonitoring: true,
+    },
+    serviceAccounts: GPU_SERVICE_ACCOUNT
+      ? [{ email: GPU_SERVICE_ACCOUNT, scopes: ['https://www.googleapis.com/auth/cloud-platform'] }]
+      : [],
+    metadata: {
+      items: [
+        { key: 'windows-startup-script-ps1', value: scripts.bootstrapText },
+        { key: 'enable-guest-attributes', value: 'TRUE' },
+        { key: 'ps-launch-game-b64', value: scripts.launchGameB64 },
+        { key: 'ps-streamer-bridge-b64', value: scripts.streamerBridgeB64 },
+        { key: 'ps-node-key', value: node.key },
+        { key: 'ps-pool-name', value: node.pool },
+        { key: 'ps-default-streamer-id', value: `${gameId}--${node.key}` },
+        { key: 'ps-gpu-driver-installer-url', value: GPU_DRIVER_INSTALLER_URL },
+        { key: 'ps-admin-username', value: GPU_ADMIN_USERNAME },
+        { key: 'ps-admin-password-secret-resource', value: GPU_ADMIN_PASSWORD_SECRET },
+        { key: 'ps-bridge-secret-resource', value: GPU_BRIDGE_SECRET },
+        { key: 'ps-vpc-cidr', value: GPU_VPC_CIDRS },
+        { key: 'ps-builds-bucket', value: UNREAL_BUILDS_BUCKET },
+        { key: 'ps-default-game-id', value: gameId },
+        { key: 'ps-unreal-gcs-uri', value: gcsUri },
+        { key: 'ps-unreal-resolution', value: resolution },
+        { key: 'ps-unreal-codec', value: codec },
+        { key: 'ps-unreal-extra-args', value: extraArgs },
+      ],
+    },
+  };
+
+  if (node.attachAccelerator && node.accelType) {
+    body.guestAccelerators = [
+      {
+        acceleratorType: `zones/${node.zone}/acceleratorTypes/${node.accelType}`,
+        acceleratorCount: node.gpuCount || 1,
+      },
+    ];
+  }
+
+  const res = await gceApiFetch(`/zones/${encodeURIComponent(node.zone)}/instances`, {
+    method: 'POST',
+    body,
+    timeoutMs: 30_000,
+  });
+  if (!res.ok) {
+    return { ok: false, reason: res.reason, detail: res.detail };
+  }
+  const opName = res.data?.name;
+  if (!opName) return { ok: true };
+  return gceWaitZoneOperation(node.zone, opName, { maxWaitMs: 120_000 });
+}
+
+async function gceStartInstance(zone, vmName) {
+  const res = await gceApiFetch(`/zones/${encodeURIComponent(zone)}/instances/${encodeURIComponent(vmName)}/start`, {
+    method: 'POST',
+    timeoutMs: 25_000,
+  });
+  if (!res.ok) {
+    return { ok: false, reason: res.reason, detail: res.detail };
+  }
+  const opName = res.data?.name;
+  if (!opName) return { ok: true };
+  return gceWaitZoneOperation(zone, opName, { maxWaitMs: 120_000 });
+}
+
+async function gceStopInstance(zone, vmName) {
+  const res = await gceApiFetch(`/zones/${encodeURIComponent(zone)}/instances/${encodeURIComponent(vmName)}/stop`, {
+    method: 'POST',
+    timeoutMs: 25_000,
+  });
+  return res.ok ? { ok: true } : { ok: false, reason: res.reason, detail: res.detail };
+}
+
+async function syncNodeFromGce(node) {
+  if (!GCP_PROJECT_ID || !node?.zone || !node?.name) return null;
+  const info = await gceGetInstance(node.zone, node.name);
+  if (info.status !== 'ERROR') {
+    node.gceStatus = info.status;
+    if (info.provisioningModel) node.provisioningModel = info.provisioningModel;
+    if (info.internalIp) {
+      node.internalIp = info.internalIp;
+      node.url = `http://${info.internalIp}:${node.bridgePort || 8890}`;
+    } else if (!info.exists) {
+      node.internalIp = '';
+      node.url = '';
+    }
+    if (info.publicIp) node.publicIp = info.publicIp;
+  }
+  return info;
+}
+
+async function syncAllNodesFromGce() {
+  if (!GCP_PROJECT_ID || shuttingDown) return;
+  const nodes = Array.from(gpuBridgeState.values());
+  await Promise.all(nodes.map((n) => syncNodeFromGce(n).catch(() => null)));
+}
+
+function summarizeGceReason(reason = '', detail = '') {
+  const combined = `${reason} ${detail}`.toUpperCase();
+  if (combined.includes('ZONE_RESOURCE_POOL_EXHAUSTED')) return 'ZONE_RESOURCE_POOL_EXHAUSTED';
+  if (combined.includes('QUOTA_EXCEEDED')) return 'QUOTA_EXCEEDED';
+  if (combined.includes('STOCKOUT')) return 'STOCKOUT';
+  if (combined.includes('ALREADY_EXISTS')) return 'ALREADY_EXISTS';
+  return String(reason || 'FAILED').slice(0, 60);
+}
+
+function buildColdStartCandidates(game, requestedRegion = '', regionOrder = []) {
+  const allNodes = Array.from(gpuBridgeState.values());
+  const allRegions = [...new Set(allNodes.map((n) => n.region || SERVER_REGION))];
+  const orderedRegions = [...new Set([requestedRegion, ...(Array.isArray(regionOrder) ? regionOrder : []), ...allRegions].filter(Boolean))];
+  const preferredPool = (game.preferred_pool || '').trim();
+  const allowOverflow = game.allow_pool_overflow !== false;
+
+  const candidates = [];
+  for (const reg of orderedRegions) {
+    let inReg = allNodes.filter((n) => (n.region || SERVER_REGION) === reg);
+    if (!allowOverflow && preferredPool) {
+      const strict = inReg.filter((n) => n.pool === preferredPool);
+      if (strict.length === 0) continue;
+      inReg = strict;
+    }
+    inReg.sort((a, b) => {
+      const aPref = preferredPool && a.pool === preferredPool ? 0 : 1;
+      const bPref = preferredPool && b.pool === preferredPool ? 0 : 1;
+      if (aPref !== bPref) return aPref - bPref;
+      const aDef = a.defaultGameId === game.id ? 0 : 1;
+      const bDef = b.defaultGameId === game.id ? 0 : 1;
+      return aDef - bDef;
+    });
+    for (const n of inReg) {
+      if (!candidates.some((c) => c.key === n.key)) {
+        candidates.push(n);
+      }
+    }
+  }
+  return candidates;
+}
+
+function serializeDispatchJob(job) {
+  return {
+    id: job.id,
+    gameId: job.gameId,
+    gameTitle: job.gameTitle,
+    state: job.state,
+    phase: job.phase,
+    message: job.message,
+    requestedRegion: job.requestedRegion,
+    currentRegion: job.currentRegion,
+    currentZone: job.currentZone,
+    currentNodeKey: job.currentNodeKey,
+    currentMachineType: job.currentMachineType,
+    currentProvisioning: job.currentProvisioning,
+    reservationId: job.reservationId,
+    streamerId: job.streamerId,
+    node: job.node,
+    error: job.error,
+    attempts: job.attempts,
+    createdAt: new Date(job.createdAt).toISOString(),
+    updatedAt: new Date(job.updatedAt).toISOString(),
+  };
+}
+
+async function runColdStartDispatchJob(job, game, candidates, user, ip) {
+  const touch = (patch = {}) => {
+    Object.assign(job, patch, { updatedAt: Date.now() });
+  };
+
+  try {
+    for (const node of candidates) {
+      if (job.cancelled) {
+        touch({ state: 'cancelled', phase: 'cancelled', message: 'Launch cancelled by user.' });
+        return;
+      }
+      if (node.coldStartInFlight || node.reservation || node.online) {
+        continue;
+      }
+
+      node.coldStartInFlight = true;
+      let reservedHere = false;
+      try {
+        touch({
+          phase: 'checking_vm',
+          currentRegion: node.region,
+          currentZone: node.zone,
+          currentNodeKey: node.key,
+          currentMachineType: node.machineType,
+          message: `Checking ${node.machineType} in ${node.zone}...`,
+        });
+
+        const info = await syncNodeFromGce(node);
+        if (!info || info.status === 'ERROR') {
+          job.attempts.push({
+            nodeKey: node.key,
+            region: node.region,
+            zone: node.zone,
+            machineType: node.machineType,
+            action: 'inspect',
+            mode: 'gce',
+            status: 'failed',
+            reason: 'INSPECT_ERROR',
+            detail: info?.error || 'Could not inspect VM state',
+            at: new Date().toISOString(),
+          });
+          continue;
+        }
+
+        let startedOk = false;
+        let isFirstCreate = false;
+        let activeMode = info.provisioningModel === 'SPOT' ? 'spot' : 'on-demand';
+        let activeAttempt = null;
+
+        if (!info.exists) {
+          isFirstCreate = true;
+          const modesToTry = PREFER_SPOT_GPUS ? ['spot', 'on-demand'] : ['on-demand'];
+          for (const mode of modesToTry) {
+            if (job.cancelled) break;
+            activeMode = mode;
+            const modeLabel = mode === 'spot' ? 'Spot' : 'On-Demand';
+            activeAttempt = {
+              nodeKey: node.key,
+              region: node.region,
+              zone: node.zone,
+              machineType: node.machineType,
+              action: 'create',
+              mode,
+              status: 'trying',
+              reason: '',
+              detail: '',
+              at: new Date().toISOString(),
+            };
+            job.attempts.push(activeAttempt);
+            touch({
+              phase: 'creating_vm',
+              currentProvisioning: mode,
+              message: `Trying ${modeLabel} ${node.machineType} in ${node.zone} (first-time 100GB VM creation)...`,
+            });
+
+            const ins = await gceInsertInstance(node, game, { spot: mode === 'spot' });
+            if (ins.ok) {
+              startedOk = true;
+              activeAttempt.status = 'booting';
+              activeAttempt.detail = `Created ${modeLabel} VM`;
+              recordAudit('cold_start_create', {
+                severity: 'dispatch',
+                email: user.email,
+                ip,
+                message: `Created ${modeLabel} ${node.machineType} (${node.name}) in ${node.zone}`,
+                meta: { nodeKey: node.key, zone: node.zone, mode, machineType: node.machineType },
+              });
+              break;
+            }
+
+            const shortReason = summarizeGceReason(ins.reason, ins.detail);
+            activeAttempt.status = 'failed';
+            activeAttempt.reason = shortReason;
+            activeAttempt.detail = ins.detail || shortReason;
+            recordAudit('cold_start_failed', {
+              severity: 'warn',
+              email: user.email,
+              ip,
+              message: `${modeLabel} create failed in ${node.zone} (${node.machineType}): ${shortReason}`,
+              meta: { nodeKey: node.key, zone: node.zone, mode, reason: shortReason },
+            });
+            touch({
+              message: `${modeLabel} unavailable in ${node.zone} (${shortReason})${
+                mode === 'spot' ? ' — falling back to On-Demand...' : ' — failing over to next zone...'
+              }`,
+            });
+          }
+        } else if (info.status === 'TERMINATED' || info.status === 'STOPPED') {
+          const modeLabel = activeMode === 'spot' ? 'Spot' : 'On-Demand';
+          activeAttempt = {
+            nodeKey: node.key,
+            region: node.region,
+            zone: node.zone,
+            machineType: node.machineType,
+            action: 'start',
+            mode: activeMode,
+            status: 'trying',
+            reason: '',
+            detail: '',
+            at: new Date().toISOString(),
+          };
+          job.attempts.push(activeAttempt);
+          touch({
+            phase: 'starting_vm',
+            currentProvisioning: activeMode,
+            message: `Cold-starting existing ${modeLabel} ${node.machineType} in ${node.zone}...`,
+          });
+
+          const st = await gceStartInstance(node.zone, node.name);
+          if (st.ok) {
+            startedOk = true;
+            activeAttempt.status = 'booting';
+            activeAttempt.detail = `Started ${modeLabel} VM`;
+            recordAudit('cold_start_vm', {
+              severity: 'dispatch',
+              email: user.email,
+              ip,
+              message: `Cold-started ${modeLabel} ${node.machineType} (${node.name}) in ${node.zone}`,
+              meta: { nodeKey: node.key, zone: node.zone, mode: activeMode, machineType: node.machineType },
+            });
+          } else {
+            const shortReason = summarizeGceReason(st.reason, st.detail);
+            activeAttempt.status = 'failed';
+            activeAttempt.reason = shortReason;
+            activeAttempt.detail = st.detail || shortReason;
+            recordAudit('cold_start_failed', {
+              severity: 'warn',
+              email: user.email,
+              ip,
+              message: `Cold-start failed in ${node.zone} (${node.machineType}): ${shortReason}`,
+              meta: { nodeKey: node.key, zone: node.zone, mode: activeMode, reason: shortReason },
+            });
+            touch({ message: `${node.zone} start failed (${shortReason}) — failing over to next zone...` });
+          }
+        } else if (info.status === 'RUNNING') {
+          startedOk = true;
+          activeAttempt = {
+            nodeKey: node.key,
+            region: node.region,
+            zone: node.zone,
+            machineType: node.machineType,
+            action: 'connect',
+            mode: activeMode,
+            status: 'booting',
+            reason: '',
+            detail: 'VM already running, waiting for bridge',
+            at: new Date().toISOString(),
+          };
+          job.attempts.push(activeAttempt);
+        } else {
+          job.attempts.push({
+            nodeKey: node.key,
+            region: node.region,
+            zone: node.zone,
+            machineType: node.machineType,
+            action: 'skip',
+            mode: activeMode,
+            status: 'failed',
+            reason: info.status,
+            detail: `VM currently in state ${info.status}`,
+            at: new Date().toISOString(),
+          });
+          continue;
+        }
+
+        if (!startedOk || job.cancelled) {
+          continue;
+        }
+
+        // VM is now RUNNING in GCE: fetch its internal IP and reserve it while Windows & Unreal boot.
+        await syncNodeFromGce(node);
+        node.lastActiveAt = Date.now();
+        const expectedStreamerId = `${game.id}--${node.key}`;
+        node.reservation = {
+          id: job.reservationId,
+          userEmail: user.email,
+          gameId: game.id,
+          expectedStreamerId,
+          state: 'switching',
+          overflow: node.region !== job.requestedRegion,
+          createdAt: Date.now(),
+          expiresAt: Date.now() + COLD_START_RESERVATION_TTL_MS,
+        };
+        reservedHere = true;
+
+        const bootHint = isFirstCreate
+          ? 'First-time setup: installing NVIDIA drivers & syncing Unreal build from GCS (~5-7 min)...'
+          : 'Waiting for Windows & Streamer Bridge to come online (~60-90s)...';
+        touch({
+          phase: 'booting_vm',
+          message: `VM started in ${node.zone} (${node.machineType}, ${activeMode}). ${bootHint}`,
+        });
+
+        const bootDeadline = Date.now() + (isFirstCreate ? 540_000 : 210_000);
+        while (!node.online && Date.now() < bootDeadline && !job.cancelled) {
+          if (!node.url) await syncNodeFromGce(node);
+          await sleepMs(3000);
+        }
+
+        if (job.cancelled) {
+          node.reservation = null;
+          touch({ state: 'cancelled', phase: 'cancelled', message: 'Launch cancelled by user.' });
+          return;
+        }
+
+        if (!node.online) {
+          node.reservation = null;
+          if (activeAttempt) {
+            activeAttempt.status = 'failed';
+            activeAttempt.reason = 'BOOT_TIMEOUT';
+            activeAttempt.detail = 'Streamer bridge did not respond in time';
+          }
+          touch({ message: `${node.zone} boot timed out — trying next zone...` });
+          continue;
+        }
+
+        // Bridge is online! Trigger /switch if needed and wait for Wilbur streamer registration.
+        if (activeAttempt) activeAttempt.status = 'launching';
+        touch({
+          phase: 'launching_game',
+          message: `Bridge online in ${node.zone}! Starting ${game.title || game.id}...`,
+        });
+
+        let switchSent = false;
+        const streamDeadline = Date.now() + 240_000;
+        while (Date.now() < streamDeadline && !job.cancelled) {
+          const liveStreamers = await fetchWilburStreamers();
+          const { snapshots } = snapshotNodes(liveStreamers, user.email);
+          const snap = snapshots.find((s) => s.key === node.key);
+          if (snap && streamerMatchesGame(snap.node, snap.liveStreamer, game.id) && snap.playersCount === 0) {
+            snap.node.reservation = {
+              id: job.reservationId,
+              userEmail: user.email,
+              gameId: game.id,
+              expectedStreamerId: snap.streamerId,
+              state: 'connecting',
+              overflow: node.region !== job.requestedRegion,
+              createdAt: Date.now(),
+              expiresAt: Date.now() + CONNECT_RESERVATION_TTL_MS,
+            };
+            if (activeAttempt) {
+              activeAttempt.status = 'ready';
+              activeAttempt.detail = `Streaming ${game.title || game.id}`;
+            }
+            touch({
+              state: 'ready',
+              phase: 'ready',
+              streamerId: snap.streamerId,
+              node: serializeNodeSummary(snap),
+              message: `${game.title || game.id} is live on ${node.machineType} (${node.zone})!`,
+            });
+            return;
+          }
+
+          if (!switchSent && !node.switchingTo && node.activeGameId && node.activeGameId !== game.id) {
+            switchSent = true;
+            try {
+              await triggerSwitchOnNode(node, game, {
+                userEmail: user.email,
+                isOverflow: node.region !== job.requestedRegion,
+                reservationId: job.reservationId,
+              });
+            } catch (err) {
+              console.warn(`[cold-start:${node.key}] /switch error: ${err.message}`);
+            }
+          } else if (node.statusMessage) {
+            touch({ message: `${node.zone}: ${node.statusMessage}` });
+          }
+
+          await sleepMs(2500);
+        }
+
+        if (job.cancelled) {
+          node.reservation = null;
+          touch({ state: 'cancelled', phase: 'cancelled', message: 'Launch cancelled by user.' });
+          return;
+        }
+
+        node.reservation = null;
+        if (activeAttempt) {
+          activeAttempt.status = 'failed';
+          activeAttempt.reason = 'STREAM_TIMEOUT';
+          activeAttempt.detail = 'Unreal streamer did not register in time';
+        }
+      } finally {
+        node.coldStartInFlight = false;
+        if (reservedHere && job.state !== 'ready') {
+          node.reservation = null;
+        }
+      }
+    }
+
+    touch({
+      state: 'failed',
+      phase: 'failed',
+      error: 'No GPU capacity available across any configured zone or region.',
+      message: 'All attempted zones reported unavailable capacity. Please retry shortly.',
+    });
+  } catch (err) {
+    touch({
+      state: 'failed',
+      phase: 'failed',
+      error: err.message,
+      message: `Cold-start orchestrator error: ${err.message}`,
+    });
+  }
+}
+
+async function checkIdleAutoStop() {
+  if (!GCP_PROJECT_ID || GPU_IDLE_STOP_MS <= 0 || shuttingDown) return;
+  try {
+    const liveStreamers = await fetchWilburStreamers();
+    const { snapshots } = snapshotNodes(liveStreamers, '');
+    const now = Date.now();
+    for (const snap of snapshots) {
+      const node = snap.node;
+      if (!snap.online || node.coldStartInFlight || node.stoppingInFlight) continue;
+      if (snap.playersCount > 0 || snap.reservation || snap.isSwitching) {
+        node.lastActiveAt = now;
+        continue;
+      }
+      if (!node.lastActiveAt) {
+        node.lastActiveAt = now;
+        continue;
+      }
+      const idleMs = now - node.lastActiveAt;
+      if (idleMs >= GPU_IDLE_STOP_MS) {
+        node.stoppingInFlight = true;
+        console.log(
+          `[idle-reaper] Auto-stopping idle GPU VM ${node.name} (${node.zone}) after ${Math.round(idleMs / 60000)}m inactivity`
+        );
+        recordAudit('auto_stop_idle', {
+          severity: 'info',
+          message: `Auto-stopped ${node.name} (${node.zone}) after ${GPU_IDLE_STOP_MINUTES}m of stream inactivity`,
+          meta: { nodeKey: node.key, zone: node.zone, idleMinutes: Math.round(idleMs / 60000) },
+        });
+        const stopRes = await gceStopInstance(node.zone, node.name);
+        if (!stopRes.ok) {
+          console.error(`[idle-reaper] Failed stopping ${node.name}: ${stopRes.detail}`);
+          node.stoppingInFlight = false;
+        } else {
+          node.gceStatus = 'STOPPING';
+        }
+      }
+    }
+  } catch (err) {
+    console.warn(`[idle-reaper] Check failed: ${err.message}`);
+  }
+}
+
+if (GCP_PROJECT_ID) {
+  setTimeout(syncAllNodesFromGce, 3000);
+  setInterval(syncAllNodesFromGce, 60_000);
+  if (GPU_IDLE_STOP_MS > 0) {
+    setInterval(checkIdleAutoStop, 30_000);
+  }
+}
+
+async function dispatchExperience(game, user, req, requestedRegion = '', regionOrder = [], regionPings = {}) {
   const gcsUri = resolveGameGcsUri(game);
   const ip = getClientIp(req);
   const liveStreamers = await fetchWilburStreamers();
@@ -1079,6 +1880,66 @@ async function dispatchExperience(game, user, req, requestedRegion = '') {
   if (!chosen) {
     const onlineEligible = eligible.all.filter((s) => s.online);
     const totalEligible = eligible.all.length;
+
+    // On-demand cold start / lazy VM creation with automatic zone & geo-latency failover
+    if (ON_DEMAND_GPU_MODE && GCP_PROJECT_ID) {
+      // Reuse an existing running dispatch job for the same user & game if already in progress
+      for (const existing of dispatchJobs.values()) {
+        if (existing.state === 'running' && existing.userEmail === user.email && existing.gameId === game.id) {
+          return {
+            httpStatus: 202,
+            body: { ok: true, status: 'cold_starting', jobId: existing.id, job: serializeDispatchJob(existing) },
+          };
+        }
+      }
+
+      const candidates = buildColdStartCandidates(game, regionFilter, regionOrder);
+      if (candidates.length > 0) {
+        const jobId = crypto.randomUUID();
+        const reservationId = crypto.randomUUID();
+        const job = {
+          id: jobId,
+          gameId: game.id,
+          gameTitle: game.title || game.id,
+          userEmail: user.email,
+          state: 'running',
+          phase: 'selecting',
+          message: `Allocating GPU starting in ${regionFilter || candidates[0].region}...`,
+          requestedRegion: regionFilter || candidates[0].region,
+          regionPings,
+          currentRegion: '',
+          currentZone: '',
+          currentNodeKey: '',
+          currentMachineType: '',
+          currentProvisioning: '',
+          attempts: [],
+          reservationId,
+          streamerId: '',
+          node: null,
+          error: '',
+          cancelled: false,
+          createdAt: now,
+          updatedAt: now,
+        };
+        dispatchJobs.set(jobId, job);
+        // Prune old completed jobs (> 30 min)
+        for (const [k, v] of dispatchJobs.entries()) {
+          if (v.state !== 'running' && now - v.updatedAt > 30 * 60 * 1000) dispatchJobs.delete(k);
+        }
+        runColdStartDispatchJob(job, game, candidates, user, ip);
+        return {
+          httpStatus: 202,
+          body: {
+            ok: true,
+            status: 'cold_starting',
+            jobId,
+            reservationId,
+            job: serializeDispatchJob(job),
+          },
+        };
+      }
+    }
+
     recordAudit(onlineEligible.length === 0 ? 'dispatch_offline' : 'dispatch_busy', {
       severity: 'warn',
       email: user.email,
@@ -1669,6 +2530,123 @@ function proxyHttpToWilbur(req, res) {
   req.pipe(proxyReq, { end: true });
 }
 
+function sanitizeDisplayName(raw = '') {
+  return String(raw || '')
+    .replace(/[\r\n\t<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 24);
+}
+
+function formatLobbyDisplayName(email = '', customName = '') {
+  const clean = sanitizeDisplayName(customName);
+  if (clean) return clean;
+  const e = String(email || '').trim().toLowerCase();
+  if (e.startsWith('guest-') && e.endsWith('@public')) {
+    return `Guest-${e.slice(6, 10).toUpperCase()}`;
+  }
+  const at = e.indexOf('@');
+  return at > 0 ? e.slice(0, at) : e || 'Viewer';
+}
+
+function buildLobbyPayload(currentUser) {
+  const now = Date.now();
+  const byEmail = new Map();
+  const selfEmail = String(currentUser?.email || '').toLowerCase();
+
+  const ensureEntry = (email) => {
+    const key = String(email || '').trim().toLowerCase();
+    if (!key) return null;
+    if (!byEmail.has(key)) {
+      const rec = authenticatedUsers.get(key);
+      const isGuest = key.startsWith('guest-') && key.endsWith('@public');
+      const name = formatLobbyDisplayName(key, rec?.displayName || '');
+      byEmail.set(key, {
+        id: crypto.createHash('sha256').update(key).digest('hex').slice(0, 10),
+        name,
+        initial: (name[0] || 'V').toUpperCase(),
+        isSelf: key === selfEmail,
+        isGuest,
+        status: 'lobby',
+        experienceId: '',
+        experienceTitle: '',
+        region: '',
+        zone: '',
+        phase: '',
+        startedAt: null,
+      });
+    }
+    return byEmail.get(key);
+  };
+
+  for (const s of activeWsSessions.values()) {
+    const entry = ensureEntry(s.email);
+    if (!entry) continue;
+    entry.status = 'playing';
+    entry.experienceId = s.experienceId || '';
+    entry.experienceTitle = s.experienceTitle || s.experienceId || 'Unreal Experience';
+    const node = s.nodeKey ? gpuBridgeState.get(s.nodeKey) : null;
+    entry.region = node?.region || SERVER_REGION;
+    entry.zone = node?.zone || '';
+    entry.startedAt = s.startedAt || null;
+  }
+
+  for (const job of dispatchJobs.values()) {
+    if (job.state !== 'running') continue;
+    const entry = ensureEntry(job.userEmail);
+    if (!entry || entry.status === 'playing') continue;
+    entry.status = 'launching';
+    entry.experienceId = job.gameId || '';
+    entry.experienceTitle = job.gameTitle || job.gameId || '';
+    entry.region = job.currentRegion || job.requestedRegion || SERVER_REGION;
+    entry.zone = job.currentZone || '';
+    entry.phase = job.phase || 'starting_vm';
+    entry.startedAt = new Date(job.createdAt).toISOString();
+  }
+
+  for (const node of gpuBridgeState.values()) {
+    const r = node.reservation;
+    if (!r || now >= r.expiresAt || !r.userEmail) continue;
+    const entry = ensureEntry(r.userEmail);
+    if (!entry || entry.status === 'playing') continue;
+    entry.status = 'launching';
+    entry.experienceId = r.gameId || '';
+    const game = GAMES_CATALOG.find((g) => g.id === r.gameId);
+    entry.experienceTitle = game?.title || r.gameId || '';
+    entry.region = node.region || SERVER_REGION;
+    entry.zone = node.zone || '';
+    entry.phase = r.state || 'switching';
+    entry.startedAt = new Date(r.createdAt).toISOString();
+  }
+
+  for (const rec of authenticatedUsers.values()) {
+    const lastPing = rec.lastLobbyPingMs || 0;
+    const leftAt = rec.leftLobbyAtMs || 0;
+    if (lastPing > 0 && now - lastPing <= LOBBY_PRESENCE_TTL_MS && leftAt < lastPing) {
+      ensureEntry(rec.email);
+    }
+  }
+
+  if (selfEmail) ensureEntry(selfEmail);
+
+  const rank = { playing: 0, launching: 1, lobby: 2 };
+  const members = Array.from(byEmail.values()).sort((a, b) => {
+    if (rank[a.status] !== rank[b.status]) return rank[a.status] - rank[b.status];
+    if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  const selfRec = authenticatedUsers.get(selfEmail);
+  return {
+    onlineCount: members.length,
+    playingCount: members.filter((m) => m.status === 'playing').length,
+    launchingCount: members.filter((m) => m.status === 'launching').length,
+    publicMode: ALLOW_PUBLIC_ACCESS,
+    selfDisplayName: formatLobbyDisplayName(selfEmail, selfRec?.displayName || ''),
+    members,
+  };
+}
+
 function buildPoolsPayload(snapshots, includeAdminDetails = false) {
   const poolMap = new Map();
   for (const snap of snapshots) {
@@ -1778,6 +2756,8 @@ function buildGamesPayload(liveStreamers, user) {
         status = 'available';
       } else if (totalOnlineEligible > 0) {
         status = 'busy';
+      } else if (ON_DEMAND_GPU_MODE && eligible.all.length > 0 && gcsUri) {
+        status = 'standby';
       }
 
       const willOverflowOnLaunch =
@@ -1825,7 +2805,10 @@ function buildGamesPayload(liveStreamers, user) {
           preferredTotal: eligible.preferred.length,
           preferredFree: freePreferredCount,
         },
-        canLaunch: Boolean((readySnap || totalFreeEligible > 0) && (readySnap || gcsUri)),
+        canLaunch: Boolean(
+          (readySnap || totalFreeEligible > 0 || (ON_DEMAND_GPU_MODE && eligible.all.length > 0)) &&
+            (readySnap || gcsUri)
+        ),
       });
     }
   }
@@ -1878,6 +2861,7 @@ function buildGamesPayload(liveStreamers, user) {
     activeRegions,
     dispatchMode: 'exclusive-1to1',
     user,
+    lobby: buildLobbyPayload(user),
     pools,
     nodes: snapshots.map((s) => serializeNodeSummary(s, false)),
     summary: {
@@ -2189,6 +3173,40 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname === '/api/lobby/leave' && req.method === 'POST') {
+    const rec = authenticatedUsers.get(user.email);
+    if (rec) {
+      rec.leftLobbyAtMs = Date.now();
+    }
+    res.writeHead(204, { 'Cache-Control': 'no-store' });
+    res.end();
+    return;
+  }
+
+  if (pathname === '/api/lobby/name' && req.method === 'POST') {
+    let body = {};
+    try {
+      body = await readJsonBody(req, 1024);
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid request body.' }));
+      return;
+    }
+    const clean = sanitizeDisplayName(body?.name || '');
+    const rec = recordUserActivity(user, req, { isApi: true });
+    if (rec) {
+      rec.displayName = clean;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        displayName: formatLobbyDisplayName(user.email, clean),
+      })
+    );
+    return;
+  }
+
   const dispatchMatch = pathname.match(/^\/api\/(?:experiences|games)\/([^/]+)\/(?:dispatch|launch)$/);
   if (dispatchMatch && req.method === 'POST') {
     const gameId = decodeURIComponent(dispatchMatch[1]);
@@ -2206,10 +3224,42 @@ const server = http.createServer(async (req, res) => {
       body = {};
     }
     const requestedRegion = String(body?.region || parsedUrl.searchParams.get('region') || '').trim();
+    const regionOrder = Array.isArray(body?.regionOrder) ? body.regionOrder.map((r) => String(r).trim()).filter(Boolean) : [];
+    const regionPings = body?.regionPings && typeof body.regionPings === 'object' ? body.regionPings : {};
 
-    const result = await dispatchExperience(game, user, req, requestedRegion);
+    const result = await dispatchExperience(game, user, req, requestedRegion, regionOrder, regionPings);
     res.writeHead(result.httpStatus, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(result.body));
+    return;
+  }
+
+  const jobMatch = pathname.match(/^\/api\/dispatch\/([^/]+)$/);
+  if (jobMatch && req.method === 'GET') {
+    const jobId = decodeURIComponent(jobMatch[1]);
+    const job = dispatchJobs.get(jobId);
+    if (!job || (job.userEmail !== user.email && !isAdminUser(user))) {
+      res.writeHead(404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error: 'Dispatch job not found.' }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: true, job: serializeDispatchJob(job) }));
+    return;
+  }
+
+  const jobCancelMatch = pathname.match(/^\/api\/dispatch\/([^/]+)\/cancel$/);
+  if (jobCancelMatch && req.method === 'POST') {
+    const jobId = decodeURIComponent(jobCancelMatch[1]);
+    const job = dispatchJobs.get(jobId);
+    if (job && (job.userEmail === user.email || isAdminUser(user))) {
+      job.cancelled = true;
+      job.state = 'cancelled';
+      job.phase = 'cancelled';
+      job.message = 'Launch cancelled.';
+      job.updatedAt = Date.now();
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: true }));
     return;
   }
 

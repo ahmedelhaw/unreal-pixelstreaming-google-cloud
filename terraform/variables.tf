@@ -281,7 +281,7 @@ variable "windows_admin_username" {
 
 variable "windows_boot_disk_gb" {
   type        = number
-  default     = 200
+  default     = 100
   description = "Boot disk size in GB (Hyperdisk Balanced, required by G4). Sized to cache extracted Unreal game builds."
 
   validation {
@@ -292,12 +292,41 @@ variable "windows_boot_disk_gb" {
 
 variable "gpu_vm_desired_status" {
   type        = string
-  default     = "RUNNING"
+  default     = "TERMINATED"
   description = "RUNNING or TERMINATED. Set TERMINATED and apply to stop the GPU VM (and its billing) without destroying it."
 
   validation {
     condition     = contains(["RUNNING", "TERMINATED"], var.gpu_vm_desired_status)
     error_message = "gpu_vm_desired_status must be RUNNING or TERMINATED."
+  }
+}
+
+variable "lazy_create_gpu_vms" {
+  type        = bool
+  default     = true
+  description = "When true, Terraform does not pre-create GPU VMs; the Cloud Run gateway creates each zone's VM on the first session request and starts/stops it thereafter."
+}
+
+variable "on_demand_gpu_mode" {
+  type        = bool
+  default     = true
+  description = "Enable on-demand cold-start/lazy-create orchestration and multi-region failover in the Cloud Run gateway."
+}
+
+variable "prefer_spot_gpus" {
+  type        = bool
+  default     = true
+  description = "When lazy-creating a GPU VM, try Spot (preemptible) provisioning first and automatically fall back to Standard On-Demand if Spot capacity is unavailable."
+}
+
+variable "gpu_idle_stop_minutes" {
+  type        = number
+  default     = 15
+  description = "Minutes of zero active stream viewers/reservations before the Cloud Run gateway automatically stops a running GPU VM (0 disables auto-stop)."
+
+  validation {
+    condition     = var.gpu_idle_stop_minutes >= 0 && var.gpu_idle_stop_minutes <= 1440
+    error_message = "gpu_idle_stop_minutes must be between 0 and 1440."
   }
 }
 
@@ -314,24 +343,22 @@ variable "gpu_pools" {
     zone           = optional(string, "")
     count          = optional(number, 1)
     vws            = optional(bool, true)
-    boot_disk_gb   = optional(number, 200)
+    boot_disk_gb   = optional(number, 100)
     boot_disk_type = optional(string, "")
-    desired_status = optional(string, "RUNNING")
+    desired_status = optional(string, "TERMINATED")
     default_game   = optional(string, "")
   }))
   default     = {}
   description = <<-D
     Heterogeneous GPU rendering pools (e.g. "g4" with g4-standard-48 and "g2" with g2-standard-8).
-    When left empty ({}), Terraform creates a single "g4" pool from gpu_machine_type / gpu_vws /
-    windows_boot_disk_gb / gpu_vm_desired_status for backwards compatibility.
   D
 
   validation {
     condition = alltrue([
       for pool_name, p in var.gpu_pools :
-      can(regex("^[a-z][a-z0-9-]{0,11}$", pool_name)) &&
+      can(regex("^[a-z][a-z0-9-]{0,19}$", pool_name)) &&
       contains([
-        "g4-standard-6", "g4-standard-12", "g4-standard-24",
+        "g4-standard-6", "g4-standard-12",
         "g4-standard-48", "g4-standard-96", "g4-standard-192", "g4-standard-384",
         "g2-standard-4", "g2-standard-8", "g2-standard-12", "g2-standard-16",
         "g2-standard-24", "g2-standard-32", "g2-standard-48", "g2-standard-96",
@@ -344,7 +371,7 @@ variable "gpu_pools" {
       (!startswith(p.machine_type, "g2-") || p.boot_disk_type != "hyperdisk-balanced") &&
       (!startswith(p.machine_type, "g4-") || p.boot_disk_type == "" || p.boot_disk_type == "hyperdisk-balanced")
     ])
-    error_message = "Each gpu_pools entry must have a valid pool key (1-12 lowercase chars), supported G4/G2 machine_type, count 0-16, boot_disk_gb >= 64, desired_status RUNNING/TERMINATED, valid optional zone (e.g. asia-south1-c or europe-west4-ai1a), and compatible boot_disk_type (hyperdisk-balanced for G4; pd-ssd or pd-balanced for G2)."
+    error_message = "Each gpu_pools entry must have a valid pool key (1-20 lowercase chars), supported G4/G2 machine_type, count 0-16, boot_disk_gb >= 64, desired_status RUNNING/TERMINATED, valid optional zone, and compatible boot_disk_type."
   }
 }
 
