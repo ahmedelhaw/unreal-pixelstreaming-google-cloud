@@ -79,7 +79,7 @@ gpu_pools = {
 - **Experience-first library:** The portal shows one card per experience with a single **Play** button. The gateway still tracks every experience per region; the page merges the regional copies.
 - **Automatic server location:** The page measures latency to every region and plays from the closest one that can run the experience, preferring a GPU that is already running when it is within 50 ms of the closest. A small **Server** menu lets a visitor pin a location instead.
 - **One launch per visitor:** While an experience is starting, a dialog locks the page and the gateway refuses a second launch (`409` with `launchInProgress`), so one visitor cannot start several GPU VMs. Reloading the page re-attaches to the launch, and a launch whose page has stopped polling for 2 minutes is cancelled.
-- **Feedback button:** set `feedback_url = "https://..."` in `terraform.tfvars` to show a **Feedback** link in the footer, next to the credit, that opens your form (for example a Google Form) in a new tab. Leave it unset to hide the button.
+- **Feedback button:** set `feedback_url = "https://..."` in `terraform.tfvars` to show a **Feedback** link in the footer that opens your form (for example a Google Form) in a new tab. Leave it unset to hide the button.
 - **Look:** the visitor page has its own dark style (`wilbur/portal/styles.css`); the `/admin` console keeps the Google Cloud console style (`admin-base.css` + `admin.css`).
 - **Tests:** `cd wilbur && npm test` runs the unit tests for the library model and the launch guard (Node's built-in test runner, no extra dependencies).
 

@@ -1559,7 +1559,7 @@ select {
 .toast {
   position: fixed;
   right: 24px;
-  /* Sits above the footer row so it never covers the credit or the Feedback link. */
+  /* Sits above the footer row so it never covers the Feedback link. */
   bottom: 76px;
   z-index: 200;
   max-width: 440px;
@@ -1572,7 +1572,7 @@ select {
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
 }
 
-/* ---------- Footer: partners and credit ---------- */
+/* ---------- Footer: partners and feedback ---------- */
 
 .site-footer {
   width: 100%;
@@ -1588,8 +1588,7 @@ select {
   color: var(--muted);
 }
 
-.footer-partners,
-.footer-credit {
+.footer-partners {
   display: inline-flex;
   align-items: center;
   gap: 12px;
@@ -1608,17 +1607,6 @@ select {
   background: var(--line);
 }
 
-.footer-credit {
-  gap: 6px;
-}
-
-.footer-credit svg {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  fill: var(--accent);
-}
-
 .footer-right {
   display: inline-flex;
   align-items: center;
@@ -1626,7 +1614,7 @@ select {
   gap: 10px 14px;
 }
 
-/* Feedback sits next to the credit: the icon carries the accent, the label stays quiet. */
+/* Feedback link: the icon carries the accent, the label stays quiet. */
 .footer-link {
   display: inline-flex;
   align-items: center;
