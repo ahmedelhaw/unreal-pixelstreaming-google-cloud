@@ -1,17 +1,17 @@
 /*
-  Stream 3D Worlds visitor portal: "Ember" look.
-  Near-black warm background, artwork-led cards, one amber accent.
-  Headings in Sora, text in DM Sans. The /admin console keeps its own base in admin-base.css.
+  Stream 3D Worlds visitor portal: "Aurora" colours with Sora and DM Sans type.
+  Near-black blue background, artwork-led cards, one teal accent.
+  The /admin console keeps its own base in admin-base.css.
 */
 
 :root {
   color-scheme: dark;
 
-  --bg: #0a0807;
-  --bg-rgb: 10, 8, 7;
-  --glow: rgba(255, 162, 63, 0.15);
-  --panel: #15110e;
-  --panel-2: #1d1814;
+  --bg: #05080d;
+  --bg-rgb: 5, 8, 13;
+  --glow: rgba(45, 212, 191, 0.16);
+  --panel: #0d131b;
+  --panel-2: #141c26;
 
   --surface: rgba(255, 255, 255, 0.045);
   --surface-2: rgba(255, 255, 255, 0.08);
@@ -19,16 +19,16 @@
   --line: rgba(255, 255, 255, 0.1);
   --line-strong: rgba(255, 255, 255, 0.22);
 
-  --text: #f8f4ef;
-  --text-soft: rgba(248, 244, 239, 0.84);
-  --muted: #aba195;
+  --text: #f2f5f7;
+  --text-soft: rgba(242, 245, 247, 0.84);
+  --muted: #9aa8b4;
 
-  --accent: #ffa23f;
-  --accent-hover: #ffb766;
-  --on-accent: #2b1600;
-  --accent-soft: rgba(255, 162, 63, 0.14);
-  --accent-line: rgba(255, 162, 63, 0.42);
-  --accent-shadow: rgba(255, 162, 63, 0.3);
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --on-accent: #03211d;
+  --accent-soft: rgba(45, 212, 191, 0.14);
+  --accent-line: rgba(45, 212, 191, 0.42);
+  --accent-shadow: rgba(45, 212, 191, 0.32);
 
   --success: #4ade80;
   --success-soft: rgba(74, 222, 128, 0.16);
@@ -237,7 +237,6 @@ select {
   box-shadow: 0 0 0 4px var(--success-soft);
 }
 
-.top-link,
 .admin-nav-btn {
   display: inline-flex;
   align-items: center;
@@ -255,13 +254,11 @@ select {
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-.top-link:hover,
 .admin-nav-btn:hover {
   border-color: var(--line-strong);
   background: var(--surface-2);
 }
 
-.top-link svg,
 .admin-nav-btn svg {
   flex: none;
   color: var(--accent);
@@ -667,7 +664,7 @@ select {
 
 /* Placeholder when an experience has no thumbnail */
 .card-art {
-  --art-line: rgba(255, 162, 63, 0.16);
+  --art-line: rgba(45, 212, 191, 0.16);
   position: relative;
   width: 100%;
   height: 100%;
@@ -1087,7 +1084,7 @@ select {
 
 .lobby-item--launching {
   border-color: var(--accent-line);
-  background: rgba(255, 162, 63, 0.07);
+  background: rgba(45, 212, 191, 0.07);
 }
 
 .lobby-avatar {
@@ -1562,7 +1559,8 @@ select {
 .toast {
   position: fixed;
   right: 24px;
-  bottom: 24px;
+  /* Sits above the footer row so it never covers the credit or the Feedback link. */
+  bottom: 76px;
   z-index: 200;
   max-width: 440px;
   padding: 14px 18px;
@@ -1621,6 +1619,40 @@ select {
   fill: var(--accent);
 }
 
+.footer-right {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+/* Feedback sits next to the credit: the icon carries the accent, the label stays quiet. */
+.footer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.footer-link:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+.footer-link svg {
+  flex: none;
+  color: var(--accent);
+}
+
 /* ---------- Responsive ---------- */
 
 @media (max-width: 1080px) {
@@ -1645,8 +1677,6 @@ select {
   /* The cards already say what is available; keep the top bar to one short row. */
   #gpu-pill,
   #refresh-btn { display: none; }
-  .top-link span { display: none; }
-  .top-link { width: 36px; padding: 0; justify-content: center; }
   .container { padding: 14px 16px 24px; }
   .library-header { margin-bottom: 20px; }
   .section-title { font-size: 34px; }

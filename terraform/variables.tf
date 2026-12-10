@@ -143,7 +143,7 @@ variable "portal_title" {
 variable "feedback_url" {
   type        = string
   default     = ""
-  description = "Optional https link to an external feedback form (for example a Google Form). When set, the portal shows a Feedback button in the top bar that opens it in a new tab. Leave empty to hide the button."
+  description = "Optional https link to an external feedback form (for example a Google Form). When set, the portal shows a Feedback link in the footer that opens it in a new tab. Leave empty to hide the link."
 
   validation {
     condition     = var.feedback_url == "" || startswith(var.feedback_url, "https://")

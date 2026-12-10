@@ -21,7 +21,7 @@ admin_emails = ["admin@example.com"]
 
 portal_title = "Stream 3D Worlds"
 
-# Optional: show a Feedback button in the portal's top bar that opens this form in a new tab.
+# Optional: show a Feedback link in the portal's footer that opens this form in a new tab.
 # feedback_url = "https://forms.gle/your-form-id"
 
 # Direct RDP/SSH + WebRTC media restriction (replace with your public IP/CIDR or expand as needed for viewers).
