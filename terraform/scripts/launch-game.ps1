@@ -268,13 +268,41 @@ try {
     $hasPs2 = $null -ne (Get-ChildItem -Path $appDir -Recurse -Directory -Filter 'PixelStreaming2' -ErrorAction SilentlyContinue | Select-Object -First 1)
     if ($hasPs2) {
         $urlArg = '-PixelStreamingSignallingURL=ws://127.0.0.1:8888'
-        Write-LaunchLog 'Detected PixelStreaming2 plugin; using -PixelStreamingSignallingURL only.'
+        $codecOrder = switch ($Codec) {
+            'AV1'   { 'AV1,H264,VP9,VP8' }
+            'H264'  { 'H264,AV1,VP9,VP8' }
+            'VP9'   { 'VP9,AV1,H264,VP8' }
+            'VP8'   { 'VP8,H264,AV1,VP9' }
+            default { 'AV1,H264,VP9,VP8' }
+        }
+        $codecArgs = "-PixelStreamingEncoderCodec=$Codec -PixelStreamingWebRTCNegotiateCodecs=true -PixelStreamingWebRTCCodecPreferences=$codecOrder"
+        # Prevent initial 1 Mbps/QP-51 startup flicker and 32+ Mbps/QP-12 jitter-buffer bloat unless overridden in ExtraArgs
+        $maxBitrate = if ($Codec -eq 'AV1') { 15000000 } else { 20000000 }
+        $tuningDefaults = @(
+            @{ Flag = 'PixelStreamingWebRTCMinBitrate';   Arg = '-PixelStreamingWebRTCMinBitrate=4000000' },
+            @{ Flag = 'PixelStreamingWebRTCStartBitrate'; Arg = '-PixelStreamingWebRTCStartBitrate=10000000' },
+            @{ Flag = 'PixelStreamingWebRTCMaxBitrate';   Arg = "-PixelStreamingWebRTCMaxBitrate=$maxBitrate" },
+            @{ Flag = 'PixelStreamingEncoderMinQuality';  Arg = '-PixelStreamingEncoderMinQuality=30' },
+            @{ Flag = 'PixelStreamingEncoderMaxQuality';  Arg = '-PixelStreamingEncoderMaxQuality=68' }
+        )
+        $defaultTuningStr = ($tuningDefaults | Where-Object { $ExtraArgs -notmatch [regex]::Escape($_.Flag) } | ForEach-Object { $_.Arg }) -join ' '
+        Write-LaunchLog "Detected PixelStreaming2 plugin; codec preference=$codecOrder (maxBitrate=$maxBitrate)."
     } else {
         $urlArg = '-PixelStreamingURL=ws://127.0.0.1:8888'
+        $codecArgs = "-PixelStreamingEncoderCodec=$Codec -PixelStreamingNegotiateCodecs=true"
+        $defaultTuningStr = ''
         Write-LaunchLog 'Using legacy PixelStreaming (-PixelStreamingURL).'
     }
 
-    $appArgs = "$urlArg -PixelStreamingID=$EffectiveStreamerId -RenderOffScreen -Unattended -ForceRes -ResX=$($resParts[0]) -ResY=$($resParts[1]) -PixelStreamingEncoderCodec=$Codec -PixelStreamingNegotiateCodecs=true $ExtraArgs".Trim()
+    $appArgs = (@(
+        $urlArg,
+        "-PixelStreamingID=$EffectiveStreamerId",
+        '-RenderOffScreen -Unattended -ForceRes',
+        "-ResX=$($resParts[0]) -ResY=$($resParts[1])",
+        $codecArgs,
+        $defaultTuningStr,
+        $ExtraArgs
+    ) | Where-Object { $_ -and $_.Trim() -ne '' }) -join ' '
 
     Remove-NetFirewallRule -DisplayName 'PixelStreaming Unreal' -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName 'PixelStreaming Unreal' -Direction Inbound -Program $exe.FullName -Action Allow -Profile Any | Out-Null

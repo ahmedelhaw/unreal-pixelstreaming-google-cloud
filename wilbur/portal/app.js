@@ -64,6 +64,8 @@ const state = {
   hoveringMouse: true,
   activePlayerExperience: null,
   activeSession: null, // { reservationId, streamerId, node }
+  negotiatedCodec: '',
+  lastAvgQp: 0,
   pendingDispatch: null, // { gameId, region, reservationId, nodeKey, expectedStreamerId, poolLabel, overflow, jobId, job }
   dispatchBusyId: null,
   pollTimer: null,
@@ -143,6 +145,27 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
+function resolveBrowserPreferredCodec(requestedCodec) {
+  const req = String(requestedCodec || '').trim().toUpperCase();
+  if (!req || req === 'AUTO') return '';
+  try {
+    const caps = typeof RTCRtpReceiver !== 'undefined' && typeof RTCRtpReceiver.getCapabilities === 'function'
+      ? RTCRtpReceiver.getCapabilities('video')
+      : null;
+    const supported = Array.isArray(caps?.codecs)
+      ? caps.codecs.map((c) => String(c.mimeType || '').toLowerCase())
+      : [];
+    if (supported.length > 0) {
+      if (supported.includes(`video/${req.toLowerCase()}`)) return req;
+      if (supported.includes('video/h264')) return 'H264';
+      return '';
+    }
+  } catch {
+    // Fall back to requested codec if capability probe is unavailable
+  }
+  return req;
+}
+
 function buildPlayerUrl(experience, explicitStreamerId = '') {
   const params = new URLSearchParams({
     AutoConnect: 'true',
@@ -156,8 +179,9 @@ function buildPlayerUrl(experience, explicitStreamerId = '') {
     WaitForStreamer: 'true',
     MaxReconnectAttempts: '10',
   });
-  if (experience.codec && experience.codec.toUpperCase() !== 'AUTO') {
-    params.set('PreferredCodec', experience.codec);
+  const preferredCodec = resolveBrowserPreferredCodec(experience.codec);
+  if (preferredCodec) {
+    params.set('PreferredCodec', preferredCodec);
   }
   const sid = explicitStreamerId || experience.streamerId || '';
   if (sid && !/^UnknownStreamer\d*$/i.test(sid)) {
@@ -209,33 +233,76 @@ function setEmbeddedHudHiddenClass(hidden) {
   }
 }
 
-function updateSignalStrength(qp) {
+function extractNegotiatedVideoCodec(aggregatedStats) {
+  if (!aggregatedStats) return '';
+  const codecId = aggregatedStats.inboundVideoStats?.codecId;
+  if (!codecId || !aggregatedStats.codecs) return '';
+  const entry =
+    typeof aggregatedStats.codecs.get === 'function'
+      ? aggregatedStats.codecs.get(codecId)
+      : aggregatedStats.codecs[codecId];
+  const mime = String(entry?.mimeType || '').trim();
+  if (!mime) return '';
+  return mime.replace(/^video\//i, '').toUpperCase();
+}
+
+function updateHudExperienceSpecs() {
+  const experience = state.activePlayerExperience;
+  if (!experience || !els.hudExperienceSpecs) return;
+  const nodeLabel = state.activeSession?.node?.poolLabel || state.activeSession?.node?.gpuName || '';
+  const configured = String(experience.codec || '').trim().toUpperCase();
+  const activeCodec = state.negotiatedCodec || configured;
+  const codecLabel =
+    state.negotiatedCodec && configured && state.negotiatedCodec !== configured
+      ? `${state.negotiatedCodec} (auto-fallback)`
+      : activeCodec;
+  const specsParts = [experience.resolution, codecLabel];
+  if (nodeLabel) specsParts.push(nodeLabel);
+  els.hudExperienceSpecs.textContent = specsParts.filter(Boolean).join(' · ');
+}
+
+function updateSignalStrength(qp, codecOverride = '') {
   if (!els.hudSignal || !els.hudSignalFill) return;
   els.hudSignal.className = 'hud-signal';
 
   if (typeof qp !== 'number' || qp <= 0) {
+    state.lastAvgQp = 0;
     els.hudSignal.classList.add('hud-signal--muted');
     els.hudSignalFill.style.width = '14%';
     els.hudSignal.title = 'Signal: Connecting...';
     return;
   }
 
+  state.lastAvgQp = qp;
+  const codec = String(
+    codecOverride || state.negotiatedCodec || state.activePlayerExperience?.codec || 'H264'
+  ).toUpperCase();
+  // H.264 NVENC QP spans 0–51; AV1 / VP8 / VP9 QP spans 0–255.
+  const isWideQp = codec === 'AV1' || codec === 'VP8' || codec === 'VP9' || qp > 51;
+  const goodMax = isWideQp ? 125 : 26;
+  const fairMax = isWideQp ? 175 : 35;
+  const qpCeiling = isWideQp ? 255 : 51;
   const rounded = Math.round(qp);
-  if (qp > 35) {
-    const pct = Math.max(16, Math.min(35, Math.round(35 - ((qp - 35) / 16) * 19)));
+  const codecTag = codec ? `${codec} · ` : '';
+
+  if (qp > fairMax) {
+    const span = Math.max(1, qpCeiling - fairMax);
+    const pct = Math.max(16, Math.min(35, Math.round(35 - ((qp - fairMax) / span) * 19)));
     els.hudSignal.classList.add('hud-signal--danger');
     els.hudSignalFill.style.width = `${pct}%`;
-    els.hudSignal.title = `Signal: Poor encoding quality (QP ${rounded})`;
-  } else if (qp > 26) {
-    const pct = Math.max(45, Math.min(70, Math.round(70 - ((qp - 26) / 9) * 25)));
+    els.hudSignal.title = `Signal: Poor encoding quality (${codecTag}QP ${rounded})`;
+  } else if (qp > goodMax) {
+    const span = Math.max(1, fairMax - goodMax);
+    const pct = Math.max(45, Math.min(70, Math.round(70 - ((qp - goodMax) / span) * 25)));
     els.hudSignal.classList.add('hud-signal--warn');
     els.hudSignalFill.style.width = `${pct}%`;
-    els.hudSignal.title = `Signal: Fair encoding quality (QP ${rounded})`;
+    els.hudSignal.title = `Signal: Fair encoding quality (${codecTag}QP ${rounded})`;
   } else {
-    const pct = Math.max(78, Math.min(100, Math.round(100 - ((qp - 1) / 25) * 22)));
+    const span = Math.max(1, goodMax - 1);
+    const pct = Math.max(78, Math.min(100, Math.round(100 - ((qp - 1) / span) * 22)));
     els.hudSignal.classList.add('hud-signal--good');
     els.hudSignalFill.style.width = `${pct}%`;
-    els.hudSignal.title = `Signal: Clear encoding quality (QP ${rounded})`;
+    els.hudSignal.title = `Signal: Clear encoding quality (${codecTag}QP ${rounded})`;
   }
 }
 
@@ -335,7 +402,18 @@ function consolidateEmbeddedOverlay(attempt = 0) {
         updateSignalStrength(event.data.avgQP);
       }
     });
+    stream.addEventListener('statsReceived', (event) => {
+      const liveCodec = extractNegotiatedVideoCodec(event?.data?.aggregatedStats);
+      if (liveCodec && liveCodec !== state.negotiatedCodec) {
+        state.negotiatedCodec = liveCodec;
+        updateHudExperienceSpecs();
+        if (state.lastAvgQp > 0) {
+          updateSignalStrength(state.lastAvgQp, liveCodec);
+        }
+      }
+    });
     stream.addEventListener('webRtcDisconnected', () => {
+      state.negotiatedCodec = '';
       updateSignalStrength(0);
     });
   } catch {
@@ -377,12 +455,10 @@ function openPlayer(experience, session = null) {
   }
   restartPollingInterval();
 
-  const nodeLabel = state.activeSession?.node?.poolLabel || state.activeSession?.node?.gpuName || '';
-  const specsParts = [experience.resolution, experience.codec];
-  if (nodeLabel) specsParts.push(nodeLabel);
-
+  state.negotiatedCodec = '';
+  state.lastAvgQp = 0;
   els.hudExperienceTitle.textContent = experience.title;
-  els.hudExperienceSpecs.textContent = specsParts.filter(Boolean).join(' · ');
+  updateHudExperienceSpecs();
   els.hudMouseBtn.textContent = state.hoveringMouse ? 'Mouse: Hover' : 'Mouse: Locked';
   els.hudSettingsBtn.classList.remove('hud-btn--active');
   els.hudStatsBtn.classList.remove('hud-btn--active');
@@ -410,6 +486,8 @@ function closePlayer() {
   }
   state.activePlayerExperience = null;
   state.activeSession = null;
+  state.negotiatedCodec = '';
+  state.lastAvgQp = 0;
   els.hudSettingsBtn.classList.remove('hud-btn--active');
   els.hudStatsBtn.classList.remove('hud-btn--active');
   els.playerFrame.src = 'about:blank';
