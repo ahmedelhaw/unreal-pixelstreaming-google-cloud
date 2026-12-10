@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Cloud Run single-port gateway, private VPC streamer bridge, and Arcade Cards UI for Epic Wilbur Pixel Streaming Signalling Server.",
   "scripts": {
-    "start": "node gateway.mjs"
+    "start": "node gateway.mjs",
+    "test": "node --test test/"
   },
   "engines": {
     "node": ">=24.0.0"

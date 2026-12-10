@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Stream 3D Worlds</title>
+  <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Roboto+Flex:wght@400;500;600;700&amp;display=swap" />
@@ -32,17 +33,17 @@
     </div>
 
     <div class="topbar-right">
-      <div id="gpu-pill" class="status-pill status-pill--muted" title="GPU Compute Node Status">
+      <div id="gpu-pill" class="status-pill status-pill--muted">
         <span class="dot"></span>
-        <span id="gpu-pill-text">Checking GPU...</span>
+        <span id="gpu-pill-text">Checking servers...</span>
       </div>
 
-      <button id="lobby-pill" type="button" class="status-pill status-pill--lobby" title="Toggle Live Lobby panel">
+      <button id="lobby-pill" type="button" class="status-pill status-pill--lobby" title="Show who is online">
         <span class="dot dot--lobby-pill"></span>
         <span id="lobby-pill-text">1 Online</span>
       </button>
 
-      <button id="refresh-btn" class="icon-btn" title="Refresh experience status" aria-label="Refresh">
+      <button id="refresh-btn" class="icon-btn" title="Refresh" aria-label="Refresh">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="23 4 23 10 17 10"></polyline>
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
@@ -64,77 +65,52 @@
   </header>
 
   <main class="container">
-    <section id="status-banner" class="banner hidden" role="status" aria-live="polite">
-      <div class="banner-content">
-        <div class="spinner" id="banner-spinner"></div>
-        <div>
-          <strong id="banner-title">Launching experience...</strong>
-          <p id="banner-message"></p>
-        </div>
-      </div>
-      <button id="banner-action" class="btn btn-primary hidden">Play Now</button>
-    </section>
-
-    <section id="region-panel" class="region-panel" aria-label="Streaming region selector">
-      <div class="region-panel-header">
-        <div class="region-panel-title-wrap">
-          <svg class="region-globe-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="2" y1="12" x2="22" y2="12"></line>
-            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-          </svg>
-          <div>
-            <div class="region-heading-row">
-              <span class="region-heading">Streaming Region</span>
-              <span id="region-best-summary" class="region-best-summary">Measuring ping across regions...</span>
-            </div>
-          </div>
-        </div>
-        <div class="region-panel-actions">
-          <button id="region-best-btn" class="region-action-btn" type="button" title="Jump to lowest-latency available region">
-            Best Available
-          </button>
-          <button id="region-retest-btn" class="region-action-btn" type="button" title="Re-measure latency to all regions">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <polyline points="23 4 23 10 17 10"></polyline>
-              <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
-            </svg>
-            Re-test Ping
-          </button>
-        </div>
-      </div>
-
-      <div id="region-grid" class="region-grid" role="tablist" aria-label="Select streaming region"></div>
-
-      <div id="pool-strip" class="pool-strip hidden" aria-label="GPU rendering pools in active region"></div>
-    </section>
-
     <div class="workspace-grid">
       <div class="workspace-main">
         <section class="library-header">
           <div>
             <h2 class="section-title">Experience Library</h2>
             <p id="library-subtitle" class="section-subtitle">
-              Select an Unreal Engine experience to stream instantly in your browser.
+              Pick an experience and press Play. It streams to your browser, with nothing to install.
             </p>
           </div>
 
           <div class="controls">
-            <div class="search-wrap">
+            <div id="region-control" class="region-control">
+              <button
+                id="region-btn"
+                type="button"
+                class="region-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="region-menu"
+                title="Server location. Automatic picks the closest available server."
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <line x1="2" y1="12" x2="22" y2="12"></line>
+                  <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+                </svg>
+                <span class="region-btn-label">Server</span>
+                <span id="region-btn-value" class="region-btn-value">Automatic</span>
+                <svg class="region-btn-caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+              <div id="region-menu" class="region-menu hidden" role="menu" aria-label="Server location"></div>
+            </div>
+
+            <div id="search-wrap" class="search-wrap hidden">
               <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="11" cy="11" r="8"></circle>
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
               </svg>
-              <input id="search-input" type="search" placeholder="Search experiences, genres, tags..." autocomplete="off" />
+              <input id="search-input" type="search" placeholder="Search experiences..." autocomplete="off" aria-label="Search experiences" />
             </div>
           </div>
         </section>
 
-        <div id="filter-bar" class="filter-bar" role="tablist" aria-label="Filter experiences">
-          <button class="chip active" data-filter="all">All Experiences</button>
-          <button class="chip" data-filter="live">Live Now</button>
-          <button class="chip" data-filter="available">Ready in GCS</button>
-        </div>
+        <div id="filter-bar" class="filter-bar hidden" role="tablist" aria-label="Filter experiences"></div>
 
         <section id="experiences-grid" class="experiences-grid" aria-label="Available Experiences"></section>
 
@@ -146,11 +122,8 @@
               <polyline points="2 12 12 17 22 12"></polyline>
             </svg>
           </div>
-          <h3 id="empty-title">No matching experiences found</h3>
-          <p id="empty-reason">Try clearing your search filter or check that your GPU VM is running.</p>
-          <button id="empty-action-btn" class="btn btn-secondary empty-action-btn hidden" type="button">
-            Switch to APAC &middot; Mumbai
-          </button>
+          <h3 id="empty-title">No experiences available yet</h3>
+          <p id="empty-reason">Check back soon.</p>
         </section>
       </div>
 
@@ -239,6 +212,32 @@
       allowfullscreen
     ></iframe>
   </div>
+
+  <dialog id="launch-dialog" class="launch-dialog" aria-labelledby="launch-title">
+    <div class="launch-head">
+      <div id="launch-spinner" class="spinner" aria-hidden="true"></div>
+      <div class="launch-head-text">
+        <h2 id="launch-title" class="launch-title" tabindex="-1" autofocus>Starting...</h2>
+        <p id="launch-server" class="launch-server"></p>
+      </div>
+    </div>
+
+    <ol id="launch-steps" class="launch-steps"></ol>
+
+    <p id="launch-message" class="launch-message" role="status" aria-live="polite"></p>
+    <p id="launch-note" class="launch-note">Keep this tab open. The experience opens by itself when it is ready.</p>
+
+    <details id="launch-details" class="launch-details">
+      <summary>Technical details</summary>
+      <div id="launch-details-body" class="launch-details-body"></div>
+    </details>
+
+    <div class="launch-actions">
+      <span id="launch-elapsed" class="launch-elapsed"></span>
+      <button id="launch-retry-btn" type="button" class="btn btn-primary hidden">Try again</button>
+      <button id="launch-cancel-btn" type="button" class="btn btn-secondary">Cancel</button>
+    </div>
+  </dialog>
 
   <div id="toast" class="toast hidden" role="alert"></div>
 

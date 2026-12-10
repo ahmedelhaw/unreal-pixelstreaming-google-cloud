@@ -1,0 +1,141 @@
+// Pure helpers for the portal library page. No DOM access, so they can be unit-tested with Node
+// (see wilbur/test/library-model.test.mjs) and imported by app.js in the browser.
+
+// A GPU that is already running is preferred over a closer one that has to be started,
+// as long as it adds no more than this much latency.
+export const WARM_PING_ALLOWANCE_MS = 50;
+
+const UNKNOWN_PING_MS = 99999;
+const LAUNCHABLE_STATUSES = new Set(['live', 'available', 'standby']);
+const WARM_STATUSES = new Set(['live', 'available']);
+
+export function pingOf(pings, region) {
+  const ms = pings ? pings[region] : undefined;
+  return typeof ms === 'number' && Number.isFinite(ms) ? ms : UNKNOWN_PING_MS;
+}
+
+// Can this visitor start this experience in this region right now?
+export function isLaunchable(variant) {
+  if (!variant) return false;
+  if (variant.status === 'live') return true;
+  return LAUNCHABLE_STATUSES.has(variant.status) && Boolean(variant.canLaunch);
+}
+
+// The gateway returns one card per (experience, region). The library shows one card per
+// experience, so merge the regional copies into groups, keeping the gateway's catalog order.
+export function groupExperiences(experiences, serverRegion) {
+  const groups = new Map();
+  for (const exp of experiences || []) {
+    if (!exp || !exp.id) continue;
+    const region = exp.region || serverRegion;
+    if (!groups.has(exp.id)) groups.set(exp.id, { id: exp.id, variants: [] });
+    groups.get(exp.id).variants.push({ ...exp, region });
+  }
+  return [...groups.values()];
+}
+
+// Choose which regional copy of an experience the Play button should use.
+//   reason 'pinned'             - the visitor picked this region and it can run the experience
+//   reason 'pinned-unavailable' - the visitor picked a region that cannot run it right now
+//   reason 'auto'               - chosen automatically
+export function pickVariant(group, { pings = {}, pinnedRegion = '', serverRegion = '' } = {}) {
+  const variants = group?.variants || [];
+  if (variants.length === 0) return { variant: null, reason: 'auto', launchable: false };
+
+  const ms = (v) => pingOf(pings, v.region);
+  const byPing = (a, b) =>
+    ms(a) - ms(b) ||
+    Number(b.region === serverRegion) - Number(a.region === serverRegion) ||
+    String(a.region).localeCompare(String(b.region));
+
+  const launchable = variants.filter(isLaunchable).sort(byPing);
+  const pinned = pinnedRegion ? variants.find((v) => v.region === pinnedRegion) : null;
+
+  if (pinned && isLaunchable(pinned)) {
+    return { variant: pinned, reason: 'pinned', launchable: true };
+  }
+
+  if (launchable.length === 0) {
+    // Nothing can start anywhere: show the pinned region's state, otherwise the closest one.
+    const fallback = pinned || [...variants].sort(byPing)[0];
+    return { variant: fallback, reason: pinned ? 'pinned' : 'auto', launchable: false };
+  }
+
+  const nearest = launchable[0];
+  const warm = launchable.filter(
+    (v) => WARM_STATUSES.has(v.status) && ms(v) <= ms(nearest) + WARM_PING_ALLOWANCE_MS
+  );
+  const chosen = warm.find((v) => v.status === 'live') || warm[0] || nearest;
+  return { variant: chosen, reason: pinnedRegion ? 'pinned-unavailable' : 'auto', launchable: true };
+}
+
+// The four steps shown in the launch dialog.
+export const LAUNCH_STEPS = ['Finding a server', 'Starting the server', 'Loading the experience', 'Connecting'];
+
+const PHASE_TO_STEP = {
+  selecting: 0,
+  checking_vm: 0,
+  creating_vm: 1,
+  starting_vm: 1,
+  booting_vm: 1,
+  launching_game: 2,
+  ready: 3,
+};
+
+// kind 'cold_start' follows the gateway job phase; kind 'switching' means a running GPU is
+// loading a different build, so the server steps are already done.
+export function launchStepIndex(kind, phase) {
+  if (kind === 'switching') return 2;
+  const idx = PHASE_TO_STEP[phase];
+  return typeof idx === 'number' ? idx : 0;
+}
+
+// True when the job is creating a brand-new VM in its current zone (much slower than a restart).
+export function isFirstTimeServer(job) {
+  const attempts = Array.isArray(job?.attempts) ? job.attempts : [];
+  for (let i = attempts.length - 1; i >= 0; i--) {
+    const a = attempts[i];
+    if (job.currentNodeKey && a.nodeKey !== job.currentNodeKey) continue;
+    return a.action === 'create' && a.status !== 'failed';
+  }
+  return false;
+}
+
+export function launchMessage(kind, job) {
+  if (kind === 'switching') return 'Loading the experience onto a running server.';
+  switch (job?.phase) {
+    case 'creating_vm':
+      return 'Setting up a new server. The first start in a location takes about 5 to 7 minutes.';
+    case 'starting_vm':
+    case 'booting_vm':
+      return isFirstTimeServer(job)
+        ? 'Setting up a new server. The first start in a location takes about 5 to 7 minutes.'
+        : 'Starting the server. This usually takes 1 to 2 minutes.';
+    case 'launching_game':
+      return 'The server is on. Loading the experience.';
+    case 'ready':
+      return 'Connecting you now.';
+    default:
+      return 'Finding the closest available server.';
+  }
+}
+
+// Short line under the Play button.
+export function availabilityHint(variant, launchable) {
+  if (!variant) return 'Unavailable';
+  if (launchable) {
+    if (variant.status === 'live') return 'Ready now';
+    if (variant.status === 'available') return 'Server running, loads shortly';
+    return 'Starts in about 2 minutes';
+  }
+  if (variant.status === 'busy') return 'All servers are in use';
+  if (variant.status === 'switching') return 'Starting for another visitor';
+  return 'Unavailable right now';
+}
+
+export function formatElapsed(ms) {
+  const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${min}:${String(sec).padStart(2, '0')}`;
+}

@@ -72,7 +72,14 @@ gpu_pools = {
 
 - **Unique per-node Streamer IDs:** Each GPU VM registers with Wilbur as `<experience_id>--<pool>-<index>` (e.g. `unreal-demo--g4-1`, `unreal-demo-2--g2-1`), so multiple GPUs can run the same experience simultaneously without ID collisions.
 - **Preferred pool + overflow:** Each experience sets `preferred_pool` (`"g4"` or `"g2"`) and `allow_pool_overflow = true`. When a viewer clicks **Play**, the gateway (`POST /api/experiences/:id/dispatch`) assigns a free GPU from the preferred pool first (instant play if already running that build), or overflows to a free GPU in another pool if the preferred pool is busy.
-- **Exclusive 1:1 sessions:** Each viewer receives a dedicated GPU VM protected by synchronous lease reservations + live Wilbur subscriber tracking. When all eligible GPUs are occupied, new viewers see **All GPUs Busy** instead of sharing inputs on an active session.
+- **Exclusive 1:1 sessions:** Each viewer receives a dedicated GPU VM protected by synchronous lease reservations + live Wilbur subscriber tracking. When all eligible GPUs are occupied, new viewers see **All servers are in use** instead of sharing inputs on an active session.
+
+### Visitor portal
+
+- **Experience-first library:** The portal shows one card per experience with a single **Play** button. The gateway still tracks every experience per region; the page merges the regional copies.
+- **Automatic server location:** The page measures latency to every region and plays from the closest one that can run the experience, preferring a GPU that is already running when it is within 50 ms of the closest. A small **Server** menu lets a visitor pin a location instead.
+- **One launch per visitor:** While an experience is starting, a dialog locks the page and the gateway refuses a second launch (`409` with `launchInProgress`), so one visitor cannot start several GPU VMs. Reloading the page re-attaches to the launch, and a launch whose page has stopped polling for 2 minutes is cancelled.
+- **Tests:** `cd wilbur && npm test` runs the unit tests for the library model and the launch guard (Node's built-in test runner, no extra dependencies).
 
 ---
 

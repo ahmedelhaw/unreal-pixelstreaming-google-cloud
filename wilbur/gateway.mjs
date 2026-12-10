@@ -7,6 +7,8 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 
+import { ABANDONED_JOB_TIMEOUT_MS, blocksNewLaunch, findActiveLaunch, isJobAbandoned } from './launch-guard.mjs';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORTAL_DIR = path.join(__dirname, 'portal');
 const GATEWAY_STARTED_AT = new Date();
@@ -1418,6 +1420,87 @@ function buildColdStartCandidates(game, requestedRegion = '', regionOrder = []) 
   return candidates;
 }
 
+// The launch (cold start or build switch) this visitor already has in flight, shaped for the
+// portal so a reloaded page can re-attach to it instead of starting another one.
+function getActiveLaunchForUser(email, now = Date.now()) {
+  return findActiveLaunch({
+    email,
+    jobs: dispatchJobs.values(),
+    nodes: gpuBridgeState.values(),
+    now,
+  });
+}
+
+function serializeActiveLaunch(active) {
+  if (!active) return null;
+  const game = GAMES_CATALOG.find((g) => g.id === active.gameId);
+  const out = {
+    kind: active.kind,
+    gameId: active.gameId,
+    gameTitle: game?.title || active.gameTitle || active.gameId,
+    region: active.region || SERVER_REGION,
+    reservationId: active.reservationId || '',
+    nodeKey: active.nodeKey || '',
+    startedAt: new Date(active.startedAt || Date.now()).toISOString(),
+  };
+  if (active.kind === 'cold_start') {
+    const job = dispatchJobs.get(active.jobId);
+    out.jobId = active.jobId;
+    out.job = job ? serializeDispatchJob(job) : null;
+  } else {
+    const node = gpuBridgeState.get(active.nodeKey);
+    out.expectedStreamerId = active.expectedStreamerId || '';
+    out.poolLabel = node?.poolLabel || '';
+  }
+  return out;
+}
+
+// Any poll from the owner's page keeps their cold-start job alive.
+function touchLaunchHeartbeat(email, now = Date.now()) {
+  if (!email) return;
+  for (const job of dispatchJobs.values()) {
+    if (job.state === 'running' && job.userEmail === email) {
+      job.lastPolledAt = now;
+    }
+  }
+}
+
+// Mark a job cancelled and drop its node reservation straight away, so the visitor is not
+// held to "one launch at a time" by a launch they have just cancelled. The runner loop notices
+// job.cancelled at its next check and stops working on the node.
+function markDispatchJobCancelled(job, message) {
+  job.cancelled = true;
+  job.state = 'cancelled';
+  job.phase = 'cancelled';
+  job.message = message;
+  job.updatedAt = Date.now();
+  for (const node of gpuBridgeState.values()) {
+    if (node.reservation && node.reservation.id === job.reservationId) {
+      node.reservation = null;
+    }
+  }
+}
+
+// Cancel cold starts whose owner closed the page, so a GPU VM is not booted for nobody.
+function cancelAbandonedDispatchJobs() {
+  const now = Date.now();
+  for (const job of dispatchJobs.values()) {
+    if (!isJobAbandoned(job, now)) continue;
+    markDispatchJobCancelled(job, 'Launch cancelled: the visitor left the page.');
+    console.log(`[dispatch] Cancelled abandoned launch ${job.id} (${job.gameId}) for ${job.userEmail}`);
+    recordAudit('launch_abandoned', {
+      severity: 'info',
+      email: job.userEmail,
+      message: `Cancelled launch of ${job.gameTitle || job.gameId}: no page activity for ${Math.round(
+        ABANDONED_JOB_TIMEOUT_MS / 1000
+      )}s`,
+      meta: { jobId: job.id, gameId: job.gameId, zone: job.currentZone || '' },
+    });
+  }
+}
+
+setInterval(cancelAbandonedDispatchJobs, 10_000).unref();
+
 function serializeDispatchJob(job) {
   return {
     id: job.id,
@@ -1633,6 +1716,9 @@ async function runColdStartDispatchJob(job, game, candidates, user, ip) {
 
         // VM is now RUNNING in GCE: fetch its internal IP and reserve it while Windows & Unreal boot.
         await syncNodeFromGce(node);
+        if (job.cancelled) {
+          continue;
+        }
         node.lastActiveAt = Date.now();
         const expectedStreamerId = `${game.id}--${node.key}`;
         node.reservation = {
@@ -1689,6 +1775,7 @@ async function runColdStartDispatchJob(job, game, candidates, user, ip) {
         const streamDeadline = Date.now() + 240_000;
         while (Date.now() < streamDeadline && !job.cancelled) {
           const liveStreamers = await fetchWilburStreamers();
+          if (job.cancelled) break;
           const { snapshots } = snapshotNodes(liveStreamers, user.email);
           const snap = snapshots.find((s) => s.key === node.key);
           if (snap && streamerMatchesGame(snap.node, snap.liveStreamer, game.id) && snap.playersCount === 0) {
@@ -1830,8 +1917,48 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
   const now = Date.now();
   const userRec = authenticatedUsers.get(user.email);
 
-  // 1. Idempotency: if this user already holds a reservation for this experience, reuse it.
-  const existingMine = eligible.all.find(
+  // 0. One launch per visitor: while something is starting for this visitor, refuse a different
+  //    experience and re-attach to the same one (whatever region was asked for this time).
+  const activeLaunch = getActiveLaunchForUser(user.email, now);
+  if (blocksNewLaunch(activeLaunch, game.id)) {
+    const serialized = serializeActiveLaunch(activeLaunch);
+    recordAudit('dispatch_blocked', {
+      severity: 'info',
+      email: user.email,
+      ip,
+      message: `${user.email} tried to launch ${game.title || game.id} while ${serialized.gameTitle} is still starting`,
+      meta: { gameId: game.id, activeGameId: activeLaunch.gameId, activeKind: activeLaunch.kind },
+    });
+    return {
+      httpStatus: 409,
+      body: {
+        ok: false,
+        launchInProgress: true,
+        activeLaunch: serialized,
+        error: `${serialized.gameTitle} is already starting. Cancel it before launching something else.`,
+      },
+    };
+  }
+  if (activeLaunch && activeLaunch.kind === 'cold_start') {
+    const existingJob = dispatchJobs.get(activeLaunch.jobId);
+    if (existingJob) {
+      existingJob.lastPolledAt = now;
+      return {
+        httpStatus: 202,
+        body: {
+          ok: true,
+          status: 'cold_starting',
+          jobId: existingJob.id,
+          reservationId: existingJob.reservationId,
+          job: serializeDispatchJob(existingJob),
+        },
+      };
+    }
+  }
+
+  // 1. Idempotency: if this user already holds a reservation for this experience (in any
+  //    region), reuse it.
+  const existingMine = snapshots.find(
     (s) => s.online && s.reservedByMe && s.reservation?.gameId === game.id
   );
   if (existingMine) {
@@ -1921,6 +2048,7 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
           cancelled: false,
           createdAt: now,
           updatedAt: now,
+          lastPolledAt: now,
         };
         dispatchJobs.set(jobId, job);
         // Prune old completed jobs (> 30 min)
@@ -2861,7 +2989,9 @@ function buildGamesPayload(liveStreamers, user) {
     serverRegion: SERVER_REGION,
     activeRegions,
     dispatchMode: 'exclusive-1to1',
+    onDemandMode: ON_DEMAND_GPU_MODE,
     user,
+    activeLaunch: serializeActiveLaunch(getActiveLaunchForUser(user.email)),
     lobby: buildLobbyPayload(user),
     pools,
     nodes: snapshots.map((s) => serializeNodeSummary(s, false)),
@@ -3118,6 +3248,12 @@ const server = http.createServer(async (req, res) => {
     return serveStaticFile(res, path.join(PORTAL_DIR, 'index.html'));
   }
 
+  // Browsers ask for /favicon.ico on their own for pages without an icon link, such as the
+  // popped-out Wilbur player.
+  if (pathname === '/favicon.ico') {
+    return serveStaticFile(res, path.join(PORTAL_DIR, 'favicon.ico'));
+  }
+
   if (pathname.startsWith('/portal/assets/')) {
     let assetRel;
     try {
@@ -3167,6 +3303,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if ((pathname === '/api/experiences' || pathname === '/api/games') && req.method === 'GET') {
+    touchLaunchHeartbeat(user.email);
     const streamers = await fetchWilburStreamers();
     const payload = buildGamesPayload(streamers, user);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -3243,6 +3380,9 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ok: false, error: 'Dispatch job not found.' }));
       return;
     }
+    if (job.userEmail === user.email) {
+      job.lastPolledAt = Date.now();
+    }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ ok: true, job: serializeDispatchJob(job) }));
     return;
@@ -3253,11 +3393,9 @@ const server = http.createServer(async (req, res) => {
     const jobId = decodeURIComponent(jobCancelMatch[1]);
     const job = dispatchJobs.get(jobId);
     if (job && (job.userEmail === user.email || isAdminUser(user))) {
-      job.cancelled = true;
-      job.state = 'cancelled';
-      job.phase = 'cancelled';
-      job.message = 'Launch cancelled.';
-      job.updatedAt = Date.now();
+      if (job.state === 'running') {
+        markDispatchJobCancelled(job, 'Launch cancelled.');
+      }
     }
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ ok: true }));

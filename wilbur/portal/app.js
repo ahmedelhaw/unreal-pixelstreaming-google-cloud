@@ -1,3 +1,14 @@
+import {
+  LAUNCH_STEPS,
+  availabilityHint,
+  formatElapsed,
+  groupExperiences,
+  launchMessage,
+  launchStepIndex,
+  pickVariant,
+  pingOf,
+} from './library-model.js';
+
 const REGIONS = [
   {
     id: 'us-west4',
@@ -49,14 +60,29 @@ const REGIONS = [
   },
 ];
 
+const REGION_STORAGE_KEY = 'ps_server_region';
+// Search and filter chips only earn their space once the library is this large.
+const SEARCH_MIN_EXPERIENCES = 7;
+
+function loadPinnedRegion() {
+  try {
+    const saved = localStorage.getItem(REGION_STORAGE_KEY) || '';
+    return REGIONS.some((r) => r.id === saved) ? saved : '';
+  } catch {
+    return '';
+  }
+}
+
 const state = {
+  loaded: false, // true once the first status response has arrived
   experiences: [],
   pools: [],
   nodes: [],
   summary: null,
   serverRegion: 'asia-south1',
-  selectedRegion: 'asia-south1',
-  userPickedRegion: false,
+  onDemandMode: false,
+  isAdmin: false,
+  pinnedRegion: loadPinnedRegion(), // '' = automatic (closest available server)
   regionPings: {},
   pingInProgress: false,
   filter: 'all',
@@ -66,10 +92,17 @@ const state = {
   activeSession: null, // { reservationId, streamerId, node }
   negotiatedCodec: '',
   lastAvgQp: 0,
-  pendingDispatch: null, // { gameId, region, reservationId, nodeKey, expectedStreamerId, poolLabel, overflow, jobId, job }
-  dispatchBusyId: null,
+  // The one launch this visitor has in flight, or null. While it is set, every Play button and
+  // the server menu are locked.
+  //   kind: 'requesting' | 'cold_start' | 'switching' | 'failed'
+  //   { kind, gameId, title, region, experience, startedAt, reservationId, jobId, job,
+  //     nodeKey, expectedStreamerId, poolLabel, missedPolls, error, failedStep }
+  launch: null,
+  // Launches the visitor cancelled here; never re-attach to them from a late server response.
+  dismissedLaunchIds: new Set(),
   pollTimer: null,
   jobPollTimer: null,
+  launchClockTimer: null,
 };
 
 const els = {
@@ -91,24 +124,29 @@ const els = {
   refreshBtn: document.getElementById('refresh-btn'),
   userAvatar: document.getElementById('user-avatar'),
   userEmail: document.getElementById('user-email'),
-  banner: document.getElementById('status-banner'),
-  bannerSpinner: document.getElementById('banner-spinner'),
-  bannerTitle: document.getElementById('banner-title'),
-  bannerMessage: document.getElementById('banner-message'),
-  bannerAction: document.getElementById('banner-action'),
-  regionGrid: document.getElementById('region-grid'),
-  poolStrip: document.getElementById('pool-strip'),
-  regionBestSummary: document.getElementById('region-best-summary'),
-  regionBestBtn: document.getElementById('region-best-btn'),
-  regionRetestBtn: document.getElementById('region-retest-btn'),
-  librarySubtitle: document.getElementById('library-subtitle'),
+  regionControl: document.getElementById('region-control'),
+  regionBtn: document.getElementById('region-btn'),
+  regionBtnValue: document.getElementById('region-btn-value'),
+  regionMenu: document.getElementById('region-menu'),
+  searchWrap: document.getElementById('search-wrap'),
   searchInput: document.getElementById('search-input'),
   filterBar: document.getElementById('filter-bar'),
   experiencesGrid: document.getElementById('experiences-grid'),
   emptyState: document.getElementById('empty-state'),
   emptyTitle: document.getElementById('empty-title'),
   emptyReason: document.getElementById('empty-reason'),
-  emptyActionBtn: document.getElementById('empty-action-btn'),
+  launchDialog: document.getElementById('launch-dialog'),
+  launchSpinner: document.getElementById('launch-spinner'),
+  launchTitle: document.getElementById('launch-title'),
+  launchServer: document.getElementById('launch-server'),
+  launchSteps: document.getElementById('launch-steps'),
+  launchMessage: document.getElementById('launch-message'),
+  launchNote: document.getElementById('launch-note'),
+  launchDetails: document.getElementById('launch-details'),
+  launchDetailsBody: document.getElementById('launch-details-body'),
+  launchElapsed: document.getElementById('launch-elapsed'),
+  launchRetryBtn: document.getElementById('launch-retry-btn'),
+  launchCancelBtn: document.getElementById('launch-cancel-btn'),
   playerOverlay: document.getElementById('player-overlay'),
   playerHud: document.getElementById('player-hud'),
   playerFrame: document.getElementById('player-frame'),
@@ -448,11 +486,10 @@ function openPlayer(experience, session = null) {
     streamerId,
     node: experience.liveNode || null,
   };
-  state.pendingDispatch = null;
-  if (state.jobPollTimer) {
-    clearInterval(state.jobPollTimer);
-    state.jobPollTimer = null;
-  }
+  // The launch (if any) is over: stop tracking it, close the launch dialog and unlock the page.
+  stopJobPolling();
+  state.launch = null;
+  closeLaunchDialog();
   restartPollingInterval();
 
   state.negotiatedCodec = '';
@@ -494,225 +531,31 @@ function closePlayer() {
   els.playerOverlay.classList.add('hidden');
   els.playerOverlay.setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  renderLibrary();
   fetchExperiences();
 }
 
-function getLatencyOrderedRegions(primaryRegion) {
-  const others = REGIONS.map((r) => r.id)
-    .filter((id) => id !== primaryRegion)
-    .sort((a, b) => {
-      const ma = typeof state.regionPings[a] === 'number' ? state.regionPings[a] : 99999;
-      const mb = typeof state.regionPings[b] === 'number' ? state.regionPings[b] : 99999;
-      return ma - mb;
-    });
-  return [primaryRegion, ...others];
+// Only touch the DOM when the markup actually changed, so polling does not restart animations,
+// reload thumbnails or steal keyboard focus.
+function setHtml(el, html) {
+  if (el.__renderedHtml === html) return;
+  el.innerHTML = html;
+  el.__renderedHtml = html;
 }
 
-function renderColdStartBanner(job) {
-  if (!job || !els.banner) return;
-  const isRunning = job.state === 'running';
-  const isFailed = job.state === 'failed';
-  els.banner.classList.remove('hidden');
-  els.bannerSpinner.classList.toggle('hidden', !isRunning);
-
-  const phaseLabels = {
-    selecting: 'Selecting best GPU region',
-    checking_vm: 'Inspecting GPU VM',
-    creating_vm: 'Provisioning 100GB GPU VM (first time)',
-    starting_vm: 'Cold-starting GPU VM',
-    booting_vm: 'Booting Windows & Streamer Bridge',
-    launching_game: 'Starting Unreal Engine',
-    ready: 'Stream ready',
-    failed: 'No GPU capacity available',
-    cancelled: 'Launch cancelled',
-  };
-  const phaseTitle = phaseLabels[job.phase] || 'Allocating GPU';
-  const modeTag = job.currentProvisioning ? ` · ${job.currentProvisioning.toUpperCase()}` : '';
-  const zoneTag = job.currentZone ? ` (${job.currentZone}${modeTag})` : '';
-  els.bannerTitle.textContent = `${phaseTitle}: ${job.gameTitle || job.gameId}${zoneTag}`;
-
-  const attempts = Array.isArray(job.attempts) ? job.attempts : [];
-  const attemptsHtml = attempts
-    .map((a) => {
-      const icon =
-        a.status === 'ready'
-          ? '✓'
-          : a.status === 'failed'
-          ? '✗'
-          : '…';
-      const cls =
-        a.status === 'ready'
-          ? 'attempt-chip--ok'
-          : a.status === 'failed'
-          ? 'attempt-chip--fail'
-          : 'attempt-chip--active';
-      const pingMs = state.regionPings[a.region];
-      const pingTxt = typeof pingMs === 'number' ? ` ${pingMs}ms` : '';
-      const reasonTxt = a.reason ? ` — ${a.reason}` : a.detail ? ` — ${a.detail}` : '';
-      return `<span class="attempt-chip ${cls}" title="${escapeHtml(a.detail || a.reason || '')}">${icon} ${escapeHtml(a.zone)} · ${escapeHtml(a.machineType)} · ${escapeHtml(a.mode)} (${escapeHtml(a.action)})${escapeHtml(pingTxt)}${escapeHtml(reasonTxt)}</span>`;
-    })
-    .join('');
-
-  els.bannerMessage.innerHTML =
-    `<div>${escapeHtml(job.message || job.error || '')}</div>` +
-    (attemptsHtml ? `<div class="attempt-log">${attemptsHtml}</div>` : '');
-
-  if (els.bannerAction) {
-    if (isRunning) {
-      els.bannerAction.textContent = 'Cancel';
-      els.bannerAction.classList.remove('hidden');
-      els.bannerAction.onclick = async () => {
-        await fetch(`/api/dispatch/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' }).catch(() => {});
-        stopJobPolling();
-        state.pendingDispatch = null;
-        els.banner.classList.add('hidden');
-        showToast('GPU launch cancelled.');
-        fetchExperiences();
-      };
-    } else if (isFailed) {
-      els.bannerAction.textContent = 'Dismiss';
-      els.bannerAction.classList.remove('hidden');
-      els.bannerAction.onclick = () => {
-        state.pendingDispatch = null;
-        els.banner.classList.add('hidden');
-      };
-    } else {
-      els.bannerAction.classList.add('hidden');
-    }
-  }
-}
-
-function stopJobPolling() {
-  if (state.jobPollTimer) {
-    clearInterval(state.jobPollTimer);
-    state.jobPollTimer = null;
-  }
-}
-
-function startJobPolling(jobId, experience) {
-  stopJobPolling();
-  const poll = async () => {
-    if (!state.pendingDispatch || state.pendingDispatch.jobId !== jobId) {
-      stopJobPolling();
-      return;
-    }
-    try {
-      const res = await fetch(`/api/dispatch/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
-      if (!res.ok) return;
-      const data = await res.json();
-      const job = data.job;
-      if (!job) return;
-      state.pendingDispatch.job = job;
-      renderColdStartBanner(job);
-
-      if (job.state === 'ready' && job.streamerId) {
-        stopJobPolling();
-        showToast(`"${experience.title}" is live in ${job.currentZone}! Connecting...`);
-        openPlayer(experience, {
-          reservationId: job.reservationId || null,
-          streamerId: job.streamerId,
-          node: job.node || null,
-        });
-      } else if (job.state === 'failed' || job.state === 'cancelled') {
-        stopJobPolling();
-        if (job.state === 'failed') {
-          showToast(job.error || 'No GPU capacity available across regions.');
-        }
-        fetchExperiences();
-      }
-    } catch {
-      // Ignore transient poll error
-    }
-  };
-  poll();
-  state.jobPollTimer = setInterval(poll, 2000);
-}
-
-async function dispatchAndPlay(experience) {
-  if (!experience) return;
-
-  // Ad-hoc external streamers not in Terraform catalog connect directly
-  if (!experience.gcsUri && experience.streamerId && !experience.liveNode) {
-    openPlayer(experience, { reservationId: null, streamerId: experience.streamerId, node: null });
-    return;
-  }
-
-  if (state.dispatchBusyId) return;
-  const expRegion = experience.region || state.selectedRegion || state.serverRegion;
-  state.dispatchBusyId = `${experience.id}@${expRegion}`;
-  renderCards();
-
-  try {
-    const regionOrder = getLatencyOrderedRegions(expRegion);
-    const res = await fetch(`/api/experiences/${encodeURIComponent(experience.id)}/dispatch`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        region: expRegion,
-        regionOrder,
-        regionPings: state.regionPings,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.error || 'Could not allocate a GPU for this experience.');
-      await fetchExperiences();
-      return;
-    }
-
-    if (data.status === 'ready' && data.streamerId) {
-      const gpuLabel = data.node?.poolLabel ? ` on ${data.node.poolLabel}` : '';
-      showToast(`Assigned dedicated GPU${gpuLabel}. Connecting...`);
-      openPlayer(experience, {
-        reservationId: data.reservationId || null,
-        streamerId: data.streamerId,
-        node: data.node || null,
-      });
-      return;
-    }
-
-    if (data.status === 'cold_starting' && data.jobId) {
-      state.pendingDispatch = {
-        gameId: experience.id,
-        region: expRegion,
-        reservationId: data.reservationId || null,
-        jobId: data.jobId,
-        job: data.job || null,
-      };
-      if (data.job) renderColdStartBanner(data.job);
-      startJobPolling(data.jobId, experience);
-      showToast(`Starting on-demand GPU for ${experience.title}...`);
-      return;
-    }
-
-    if (data.status === 'switching') {
-      state.pendingDispatch = {
-        gameId: experience.id,
-        region: expRegion,
-        reservationId: data.reservationId || null,
-        nodeKey: data.node?.key || '',
-        expectedStreamerId: data.expectedStreamerId || '',
-        poolLabel: data.node?.poolLabel || '',
-        overflow: Boolean(data.overflow),
-      };
-      restartPollingInterval();
-      showToast(data.message || `Launching ${experience.title}...`);
-      await fetchExperiences();
-    }
-  } catch (err) {
-    showToast(`Dispatch error: ${err.message}`);
-  } finally {
-    state.dispatchBusyId = null;
-    renderCards();
-  }
-}
+// ---------------------------------------------------------------------------
+// Server location: picked automatically from measured ping, with a manual override
+// ---------------------------------------------------------------------------
 
 function getRegionMeta(regionId) {
-  return REGIONS.find((r) => r.id === regionId) || REGIONS[0];
-}
-
-function getExperiencesInRegion(regionId) {
-  return state.experiences.filter((item) => (item.region || state.serverRegion) === regionId);
+  return (
+    REGIONS.find((r) => r.id === regionId) || {
+      id: regionId,
+      area: '',
+      name: regionId || 'Unknown location',
+      gcpRegion: regionId,
+    }
+  );
 }
 
 function getPingClass(ms) {
@@ -722,150 +565,146 @@ function getPingClass(ms) {
   return 'region-ping--bad';
 }
 
-function getLowestPingRegion(onlyWithServers = false) {
+function regionLabel(regionId) {
+  const meta = getRegionMeta(regionId);
+  const ms = state.regionPings[regionId];
+  return typeof ms === 'number' ? `${meta.name} · ${ms} ms` : meta.name;
+}
+
+function getLibraryGroups() {
+  return groupExperiences(state.experiences, state.serverRegion);
+}
+
+function pickFor(group) {
+  return pickVariant(group, {
+    pings: state.regionPings,
+    pinnedRegion: state.pinnedRegion,
+    serverRegion: state.serverRegion,
+  });
+}
+
+// Regions that host at least one experience.
+function getServedRegionIds() {
+  const ids = new Set();
+  for (const exp of state.experiences) ids.add(exp.region || state.serverRegion);
+  return ids;
+}
+
+// The closest region that hosts something, used for the "Auto" label.
+function getAutoRegionId() {
+  const served = getServedRegionIds();
   let best = null;
-  for (const region of REGIONS) {
-    if (onlyWithServers && getExperiencesInRegion(region.id).length === 0) continue;
-    const ms = state.regionPings[region.id];
-    if (typeof ms === 'number' && (!best || ms < best.ms)) {
-      best = { region, ms };
-    }
+  for (const id of served) {
+    const ms = state.regionPings[id];
+    if (typeof ms === 'number' && (!best || ms < best.ms)) best = { id, ms };
   }
-  return best;
+  if (best) return best.id;
+  if (served.has(state.serverRegion) || served.size === 0) return state.serverRegion;
+  return [...served][0];
 }
 
-function getPoolsInRegion(regionId) {
-  return (state.pools || []).filter((p) => (p.region || state.serverRegion) === regionId);
+// Sent with every launch so the gateway fails over to the next-closest region when the
+// chosen one has no capacity.
+function getLatencyOrderedRegions(primaryRegion) {
+  const others = REGIONS.map((r) => r.id)
+    .filter((id) => id !== primaryRegion)
+    .sort((a, b) => pingOf(state.regionPings, a) - pingOf(state.regionPings, b));
+  return [primaryRegion, ...others];
 }
 
-function renderPoolStrip() {
-  if (!els.poolStrip) return;
-  const regionPools = getPoolsInRegion(state.selectedRegion);
-  if (regionPools.length === 0) {
-    els.poolStrip.classList.add('hidden');
-    els.poolStrip.innerHTML = '';
-    return;
+function setPinnedRegion(regionId) {
+  state.pinnedRegion = regionId || '';
+  try {
+    if (state.pinnedRegion) localStorage.setItem(REGION_STORAGE_KEY, state.pinnedRegion);
+    else localStorage.removeItem(REGION_STORAGE_KEY);
+  } catch {
+    // Storage unavailable (private mode): the choice simply lasts for this visit.
   }
+}
 
-  els.poolStrip.classList.remove('hidden');
-  const chipsHtml = regionPools
-    .map((pool) => {
-      const chipClass =
-        pool.onlineNodes === 0
-          ? 'pool-chip--offline'
-          : pool.freeNodes > 0
-          ? 'pool-chip--free'
-          : 'pool-chip--busy';
-      const dotClass =
-        pool.onlineNodes === 0
-          ? ''
-          : pool.freeNodes > 0
-          ? 'dot--live'
-          : 'dot--warn';
-      const countText =
-        pool.onlineNodes === 0
-          ? `0/${pool.totalNodes} offline`
-          : pool.switchingNodes > 0 && pool.freeNodes === 0
-          ? 'switching'
-          : `${pool.freeNodes}/${pool.onlineNodes} free`;
-      const tooltip = (pool.nodes || [])
-        .map((n) => `${n.name} (${n.machineType}, ${n.zone}): ${n.status}${n.activeGameId ? ` · ${n.activeGameId}` : ''}`)
-        .join('\n');
+function isRegionMenuOpen() {
+  return !els.regionMenu.classList.contains('hidden');
+}
+
+function closeRegionMenu({ focusButton = false } = {}) {
+  els.regionMenu.classList.add('hidden');
+  els.regionBtn.setAttribute('aria-expanded', 'false');
+  if (focusButton) els.regionBtn.focus();
+}
+
+function openRegionMenu() {
+  if (state.launch) return;
+  renderRegionMenu();
+  els.regionMenu.classList.remove('hidden');
+  els.regionBtn.setAttribute('aria-expanded', 'true');
+  const current =
+    els.regionMenu.querySelector('[aria-checked="true"]') || els.regionMenu.querySelector('button');
+  current?.focus();
+}
+
+function renderRegionMenu() {
+  const served = [...getServedRegionIds()].sort(
+    (a, b) =>
+      pingOf(state.regionPings, a) - pingOf(state.regionPings, b) ||
+      getRegionMeta(a).name.localeCompare(getRegionMeta(b).name)
+  );
+
+  const optionsHtml = served
+    .map((regionId) => {
+      const meta = getRegionMeta(regionId);
+      const ms = state.regionPings[regionId];
+      const pingLabel = typeof ms === 'number' ? `${ms} ms` : state.pingInProgress ? 'Testing' : '';
+      const checked = state.pinnedRegion === regionId;
       return `
-        <div class="pool-chip ${chipClass}" title="${escapeHtml(tooltip)}">
-          <span class="dot ${dotClass}"></span>
-          <strong>${escapeHtml(pool.label)}</strong>
-          <span class="pool-chip-meta">${escapeHtml(pool.machineType)}</span>
-          <span class="pool-chip-count">${escapeHtml(countText)}</span>
-        </div>`;
+        <button type="button" role="menuitemradio" aria-checked="${checked}" class="region-option" data-region="${escapeHtml(regionId)}">
+          <span class="region-option-check" aria-hidden="true"></span>
+          <span class="region-option-text">
+            <span class="region-option-main">${escapeHtml(meta.name)}</span>
+            ${meta.area ? `<span class="region-option-sub">${escapeHtml(meta.area)}</span>` : ''}
+          </span>
+          <span class="region-ping ${getPingClass(ms)}">${escapeHtml(pingLabel)}</span>
+        </button>`;
     })
     .join('');
 
-  els.poolStrip.innerHTML = `<span class="pool-strip-label">GPU Pools · 1:1 Dispatch</span>${chipsHtml}`;
+  setHtml(
+    els.regionMenu,
+    `
+      <button type="button" role="menuitemradio" aria-checked="${state.pinnedRegion === ''}" class="region-option" data-region="">
+        <span class="region-option-check" aria-hidden="true"></span>
+        <span class="region-option-text">
+          <span class="region-option-main">Automatic <span class="region-option-tag">Recommended</span></span>
+          <span class="region-option-sub">Closest available server</span>
+        </span>
+      </button>
+      <div class="region-menu-sep" role="separator"></div>
+      ${optionsHtml}
+      <div class="region-menu-sep" role="separator"></div>
+      <button type="button" role="menuitem" class="region-option region-option--action" data-action="retest" ${state.pingInProgress ? 'disabled' : ''}>
+        ${state.pingInProgress ? 'Testing connection...' : 'Re-test connection'}
+      </button>`
+  );
 }
 
-function renderRegionSelector() {
-  if (!els.regionGrid) return;
-
-  const lowestOverall = getLowestPingRegion(false);
-  const bestAvailable = getLowestPingRegion(true);
-  const fallbackRegion = bestAvailable ? bestAvailable.region : getRegionMeta(state.serverRegion);
-
-  if (els.regionBestSummary) {
-    if (state.pingInProgress && !lowestOverall) {
-      els.regionBestSummary.textContent = 'Measuring ping across regions...';
-    } else if (lowestOverall) {
-      const lowestLabel = `${lowestOverall.region.area} · ${lowestOverall.region.name} (${lowestOverall.ms} ms)`;
-      if (bestAvailable && bestAvailable.region.id === lowestOverall.region.id) {
-        els.regionBestSummary.textContent = `Lowest ping & active: ${lowestLabel}`;
-      } else {
-        const activeMs = state.regionPings[fallbackRegion.id];
-        const activePingText = typeof activeMs === 'number' ? ` (${activeMs} ms)` : '';
-        els.regionBestSummary.textContent = `Lowest ping: ${lowestLabel} · Best active: ${fallbackRegion.area} · ${fallbackRegion.name}${activePingText}`;
-      }
-    } else {
-      els.regionBestSummary.textContent = `Active regions: ${REGIONS.filter((r) => getExperiencesInRegion(r.id).length > 0 || getPoolsInRegion(r.id).length > 0)
-        .map((r) => `${r.area} · ${r.name}`)
-        .join(', ') || `${fallbackRegion.area} · ${fallbackRegion.name}`}`;
-    }
+function renderRegionControl() {
+  const served = getServedRegionIds();
+  // Forget a saved choice that no longer hosts anything.
+  if (state.pinnedRegion && state.loaded && !served.has(state.pinnedRegion)) {
+    setPinnedRegion('');
   }
 
-  els.regionGrid.innerHTML = REGIONS.map((region) => {
-    const count = getExperiencesInRegion(region.id).length;
-    const regionPools = getPoolsInRegion(region.id);
-    const hasServers = count > 0 || regionPools.length > 0;
-    const isSelected = state.selectedRegion === region.id;
-    const isLowest = lowestOverall && lowestOverall.region.id === region.id;
-    const ms = state.regionPings[region.id];
-    const pingLabel =
-      typeof ms === 'number'
-        ? `${ms} ms`
-        : state.pingInProgress
-        ? 'Testing...'
-        : '—';
+  const locked = Boolean(state.launch);
+  els.regionBtn.disabled = locked;
+  if (locked && isRegionMenuOpen()) closeRegionMenu();
 
-    const poolCountSuffix =
-      regionPools.length > 0
-        ? ` · ${regionPools.length} pool${regionPools.length === 1 ? '' : 's'}`
-        : '';
+  let value = 'Automatic';
+  if (state.pinnedRegion) value = regionLabel(state.pinnedRegion);
+  else if (state.loaded && served.size > 0) value = `Auto · ${regionLabel(getAutoRegionId())}`;
+  els.regionBtnValue.textContent = value;
 
-    const statusBadge = hasServers
-      ? `<span class="region-status-badge region-status-badge--online">${count} active${escapeHtml(poolCountSuffix)}</span>`
-      : '<span class="region-status-badge region-status-badge--empty">Empty</span>';
-
-    return `
-      <button
-        type="button"
-        role="tab"
-        aria-selected="${isSelected ? 'true' : 'false'}"
-        class="region-card ${isSelected ? 'active' : ''} ${hasServers ? '' : 'region-card--empty'}"
-        data-region="${escapeHtml(region.id)}"
-      >
-        <div class="region-card-top">
-          <span class="region-area-tag">${escapeHtml(region.area)}${isLowest ? ' <span class="region-best-pill">Best Ping</span>' : ''}</span>
-          <span class="region-ping ${getPingClass(ms)}">${escapeHtml(pingLabel)}</span>
-        </div>
-        <div class="region-card-name">${escapeHtml(region.name)}</div>
-        <div class="region-card-meta">
-          <span>${escapeHtml(region.gcpRegion)}</span>
-          ${statusBadge}
-        </div>
-      </button>`;
-  }).join('');
-
-  els.regionGrid.querySelectorAll('[data-region]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.userPickedRegion = true;
-      state.selectedRegion = btn.dataset.region;
-      renderRegionSelector();
-      renderPoolStrip();
-      updateLibrarySubtitle();
-      syncGenreFilters(getExperiencesInRegion(state.selectedRegion));
-      renderCards();
-    });
-  });
-
-  renderPoolStrip();
+  // With a single location there is nothing to choose.
+  els.regionControl.classList.toggle('hidden', served.size <= 1 && !state.pinnedRegion);
+  if (isRegionMenuOpen()) renderRegionMenu();
 }
 
 async function pingSingleRegion(region) {
@@ -910,232 +749,565 @@ async function pingSingleRegion(region) {
 async function runRegionPingTests() {
   if (state.pingInProgress) return;
   state.pingInProgress = true;
-  if (els.regionRetestBtn) els.regionRetestBtn.disabled = true;
-  renderRegionSelector();
+  renderRegionControl();
 
   await Promise.all(
     REGIONS.map(async (region) => {
       const ms = await pingSingleRegion(region);
       if (typeof ms === 'number') {
         state.regionPings[region.id] = ms;
-        renderRegionSelector();
+        renderLibrary();
       }
     })
   );
 
   state.pingInProgress = false;
-  if (els.regionRetestBtn) els.regionRetestBtn.disabled = false;
-  if (!state.userPickedRegion) {
-    const best = getLowestPingRegion(true) || getLowestPingRegion(false);
-    if (best && best.region.id !== state.selectedRegion) {
-      state.selectedRegion = best.region.id;
-      updateLibrarySubtitle();
-      syncGenreFilters(getExperiencesInRegion(state.selectedRegion));
-      renderCards();
+  renderLibrary();
+}
+
+// ---------------------------------------------------------------------------
+// Launch: one at a time, shown in a dialog that locks the page until it ends
+// ---------------------------------------------------------------------------
+
+function stopJobPolling() {
+  if (state.jobPollTimer) {
+    clearInterval(state.jobPollTimer);
+    state.jobPollTimer = null;
+  }
+}
+
+function stopLaunchClock() {
+  if (state.launchClockTimer) {
+    clearInterval(state.launchClockTimer);
+    state.launchClockTimer = null;
+  }
+}
+
+function startLaunchClock() {
+  stopLaunchClock();
+  const tick = () => {
+    const launch = state.launch;
+    if (!launch || launch.kind === 'failed') return;
+    els.launchElapsed.textContent = `Elapsed ${formatElapsed(Date.now() - launch.startedAt)}`;
+  };
+  tick();
+  state.launchClockTimer = setInterval(tick, 1000);
+}
+
+function openLaunchDialog() {
+  renderLaunchDialog();
+  if (!els.launchDialog.open) els.launchDialog.showModal();
+  startLaunchClock();
+}
+
+function closeLaunchDialog() {
+  stopLaunchClock();
+  if (els.launchDialog.open) els.launchDialog.close();
+  els.launchDetails.open = false;
+}
+
+function attemptChipsHtml(attempts) {
+  return attempts
+    .map((a) => {
+      const icon = a.status === 'ready' ? '✓' : a.status === 'failed' ? '✗' : '…';
+      const cls =
+        a.status === 'ready'
+          ? 'attempt-chip--ok'
+          : a.status === 'failed'
+          ? 'attempt-chip--fail'
+          : 'attempt-chip--active';
+      const pingMs = state.regionPings[a.region];
+      const pingTxt = typeof pingMs === 'number' ? ` ${pingMs}ms` : '';
+      const reasonTxt = a.reason ? ` — ${a.reason}` : a.detail ? ` — ${a.detail}` : '';
+      return `<span class="attempt-chip ${cls}" title="${escapeHtml(a.detail || a.reason || '')}">${icon} ${escapeHtml(a.zone)} · ${escapeHtml(a.machineType)} · ${escapeHtml(a.mode)} (${escapeHtml(a.action)})${escapeHtml(pingTxt)}${escapeHtml(reasonTxt)}</span>`;
+    })
+    .join('');
+}
+
+function renderLaunchDialog() {
+  const launch = state.launch;
+  if (!launch || launch.kind === 'requesting') return;
+
+  const failed = launch.kind === 'failed';
+  const job = launch.job || null;
+  const activeStep = failed ? launch.failedStep ?? 0 : launchStepIndex(launch.kind, job?.phase);
+
+  els.launchTitle.textContent = failed ? `Could not start ${launch.title}` : `Starting ${launch.title}`;
+  els.launchSpinner.classList.toggle('hidden', failed);
+
+  const movedRegion =
+    job && job.requestedRegion && job.currentRegion && job.currentRegion !== job.requestedRegion;
+  els.launchServer.textContent = movedRegion
+    ? `Server: ${regionLabel(launch.region)} (no free server in ${getRegionMeta(job.requestedRegion).name})`
+    : `Server: ${regionLabel(launch.region)}`;
+
+  setHtml(
+    els.launchSteps,
+    LAUNCH_STEPS.map((label, idx) => {
+      let cls = 'launch-step--pending';
+      let stateText = 'not started';
+      if (idx < activeStep) {
+        cls = 'launch-step--done';
+        stateText = 'done';
+      } else if (idx === activeStep) {
+        cls = failed ? 'launch-step--failed' : 'launch-step--active';
+        stateText = failed ? 'failed' : 'in progress';
+      }
+      const current = idx === activeStep && !failed ? ' aria-current="step"' : '';
+      return `<li class="launch-step ${cls}"${current}><span class="launch-step-marker" aria-hidden="true"></span><span class="launch-step-label">${escapeHtml(label)}</span><span class="visually-hidden">, ${stateText}</span></li>`;
+    }).join('')
+  );
+
+  els.launchMessage.textContent = failed
+    ? launch.error || 'Something went wrong while starting this experience.'
+    : launchMessage(launch.kind, job);
+  els.launchMessage.classList.toggle('launch-message--error', failed);
+  els.launchNote.textContent =
+    launch.notice || 'Keep this tab open. The experience opens by itself when it is ready.';
+  els.launchNote.classList.toggle('hidden', failed);
+
+  const serverLine = job?.currentZone
+    ? [job.currentZone, job.currentMachineType, job.currentProvisioning].filter(Boolean).join(' · ')
+    : launch.poolLabel || '';
+  const technical = [
+    ...new Set(
+      [job?.error, job?.message, launch.kind === 'switching' ? state.summary?.statusMessage : ''].filter(Boolean)
+    ),
+  ];
+  const chips = attemptChipsHtml(Array.isArray(job?.attempts) ? job.attempts : []);
+  setHtml(
+    els.launchDetailsBody,
+    [
+      serverLine ? `<div class="launch-details-line">${escapeHtml(serverLine)}</div>` : '',
+      ...technical.map((line) => `<div class="launch-details-line">${escapeHtml(line)}</div>`),
+      chips ? `<div class="attempt-log">${chips}</div>` : '',
+    ].join('') || '<div class="launch-details-line">No details yet.</div>'
+  );
+
+  els.launchRetryBtn.classList.toggle('hidden', !failed);
+  els.launchCancelBtn.textContent = failed ? 'Close' : 'Cancel';
+  els.launchCancelBtn.disabled = Boolean(launch.cancelling);
+  if (failed) els.launchElapsed.textContent = '';
+}
+
+// End the launch and unlock the page.
+function clearLaunch() {
+  stopJobPolling();
+  state.launch = null;
+  closeLaunchDialog();
+  restartPollingInterval();
+  renderLibrary();
+}
+
+function failLaunch(message) {
+  const launch = state.launch;
+  if (!launch) return;
+  stopJobPolling();
+  stopLaunchClock();
+  if (launch.kind !== 'failed') {
+    // Mark the step the launch had reached, not the terminal 'failed' phase.
+    launch.failedStep = launch.lastStep ?? launchStepIndex(launch.kind, launch.job?.phase);
+  }
+  launch.kind = 'failed';
+  launch.error = message;
+  openLaunchDialog();
+  renderLibrary();
+}
+
+// The regional copy of an experience to hand to the player.
+function findVariant(gameId, region) {
+  const group = getLibraryGroups().find((g) => g.id === gameId);
+  if (!group) return null;
+  return group.variants.find((v) => v.region === region) || pickFor(group).variant || group.variants[0];
+}
+
+// Attach this page to a launch the gateway says this visitor already has (after a reload, or
+// when a second tab tries to start something else).
+function adoptServerLaunch(active, notice = '') {
+  if (!active || !active.gameId) return false;
+  const launchId = active.jobId || active.reservationId;
+  if (launchId && state.dismissedLaunchIds.has(launchId)) return false;
+  if (active.reservationId && state.dismissedLaunchIds.has(active.reservationId)) return false;
+
+  const experience = findVariant(active.gameId, active.region) || {
+    id: active.gameId,
+    title: active.gameTitle || active.gameId,
+    region: active.region,
+    codec: '',
+    resolution: '',
+  };
+
+  state.launch = {
+    kind: active.kind === 'cold_start' ? 'cold_start' : 'switching',
+    gameId: active.gameId,
+    title: experience.title || active.gameTitle || active.gameId,
+    region: active.region || experience.region || state.serverRegion,
+    experience,
+    startedAt: Date.parse(active.startedAt) || Date.now(),
+    reservationId: active.reservationId || '',
+    jobId: active.jobId || '',
+    job: active.job || null,
+    nodeKey: active.nodeKey || '',
+    expectedStreamerId: active.expectedStreamerId || '',
+    poolLabel: active.poolLabel || '',
+    missedPolls: 0,
+    notice,
+  };
+  state.launch.lastStep = launchStepIndex(state.launch.kind, state.launch.job?.phase);
+
+  openLaunchDialog();
+  if (state.launch.kind === 'cold_start' && state.launch.jobId) {
+    startJobPolling(state.launch.jobId);
+  }
+  restartPollingInterval();
+  renderLibrary();
+  return true;
+}
+
+function startJobPolling(jobId) {
+  stopJobPolling();
+  const poll = async () => {
+    const launch = state.launch;
+    if (!launch || launch.kind !== 'cold_start' || launch.jobId !== jobId) {
+      stopJobPolling();
+      return;
     }
-  }
-  renderRegionSelector();
+    try {
+      const res = await fetch(`/api/dispatch/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+      if (state.launch !== launch) return; // cancelled or finished while waiting
+      if (res.status === 404) {
+        failLaunch('The server lost track of this launch. Please try again.');
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      const job = data.job;
+      if (!job || state.launch !== launch) return;
+
+      launch.job = job;
+      if (job.currentRegion) launch.region = job.currentRegion;
+      if (job.state === 'running') launch.lastStep = launchStepIndex('cold_start', job.phase);
+
+      if (job.state === 'ready' && job.streamerId) {
+        stopJobPolling();
+        const experience = findVariant(launch.gameId, launch.region) || launch.experience;
+        openPlayer(experience, {
+          reservationId: job.reservationId || null,
+          streamerId: job.streamerId,
+          node: job.node || null,
+        });
+      } else if (job.state === 'failed') {
+        // The gateway's own wording stays under "Technical details".
+        failLaunch('No server is free right now in any location. Please try again in a few minutes.');
+        fetchExperiences();
+      } else if (job.state === 'cancelled') {
+        clearLaunch();
+        showToast('The launch was cancelled.');
+        fetchExperiences();
+      } else {
+        renderLaunchDialog();
+      }
+    } catch {
+      // Ignore a transient network error; the next poll retries.
+    }
+  };
+  poll();
+  state.jobPollTimer = setInterval(poll, 2000);
 }
 
-function updateLibrarySubtitle() {
-  const region = getRegionMeta(state.selectedRegion);
-  const inRegion = getExperiencesInRegion(state.selectedRegion);
-  const liveCount = inRegion.filter((item) => item.status === 'live').length;
-  const ms = state.regionPings[region.id];
-  const pingSuffix = typeof ms === 'number' ? ` · ${ms} ms` : '';
+async function startLaunch(gameId) {
+  if (state.launch || state.activePlayerExperience) return;
+  const group = getLibraryGroups().find((g) => g.id === gameId);
+  if (!group) return;
 
-  if (inRegion.length === 0) {
-    els.librarySubtitle.textContent = `${region.area} · ${region.name} (${region.gcpRegion}${pingSuffix}) · No servers deployed yet`;
-  } else {
-    const regionPools = getPoolsInRegion(state.selectedRegion);
-    const regionFree = regionPools.reduce((sum, p) => sum + (p.freeNodes || 0), 0);
-    const regionOnline = regionPools.reduce((sum, p) => sum + (p.onlineNodes || 0), 0);
-    const regionTotal = regionPools.reduce((sum, p) => sum + (p.totalNodes || 0), 0);
-    const capacitySuffix =
-      regionTotal > 0 ? ` · ${regionFree}/${regionOnline} GPUs free` : '';
-    els.librarySubtitle.textContent = `${region.area} · ${region.name} (${region.gcpRegion}${pingSuffix}) · ${inRegion.length} experience${inRegion.length === 1 ? '' : 's'} · ${liveCount} instant-play${capacitySuffix}`;
-  }
-}
+  // Pick again at click time so the latest ping results are used.
+  const picked = pickFor(group);
+  const experience = picked.variant;
+  if (!experience || !picked.launchable) return;
 
-function renderStatusHeader(data) {
-  const { summary, user, portalTitle, serverRegion } = data;
-  if (portalTitle) {
-    document.title = portalTitle;
-    if (els.portalTitle) els.portalTitle.textContent = portalTitle;
-  }
-  if (serverRegion) {
-    state.serverRegion = serverRegion;
-  }
-
-  if (user?.email) {
-    els.userEmail.textContent = user.email;
-    els.userAvatar.textContent = user.email[0].toUpperCase();
-  }
-  if (els.adminLink) {
-    els.adminLink.classList.toggle('hidden', !Boolean(user?.isAdmin));
-  }
-
-  const totalNodes = summary.totalNodes ?? 0;
-  const onlineNodes = summary.onlineNodes ?? 0;
-  const freeNodes = summary.freeNodes ?? 0;
-  const switchingNodes = summary.switchingNodes ?? 0;
-
-  els.gpuPill.className = 'status-pill';
-  const poolNames = state.pools.map((p) => p.id.toUpperCase()).join(' + ');
-
-  if (onlineNodes > 0 && freeNodes > 0) {
-    els.gpuPill.classList.add('status-pill--live');
-    els.gpuPillText.textContent =
-      totalNodes > 1
-        ? `${freeNodes}/${onlineNodes} GPUs Free${poolNames ? ` · ${poolNames}` : ''}`
-        : summary.gpuName
-        ? `GPU Free · ${summary.gpuName}`
-        : '1/1 GPU Free';
-  } else if (switchingNodes > 0 || summary.switchingTo) {
-    els.gpuPill.classList.add('status-pill--warn');
-    els.gpuPillText.textContent = 'Launching on GPU...';
-  } else if (onlineNodes > 0 && freeNodes === 0) {
-    els.gpuPill.classList.add('status-pill--warn');
-    els.gpuPillText.textContent = `0/${onlineNodes} GPUs Free · All Busy`;
-  } else {
-    els.gpuPill.classList.add('status-pill--muted');
-    els.gpuPillText.textContent = totalNodes > 1 ? 'All GPUs Offline' : 'GPU VM Offline';
-  }
-
-  if (state.nodes.length > 0) {
-    els.gpuPill.title = state.nodes
-      .map((n) => `${n.name} (${n.poolLabel}): ${n.status}${n.activeGameId ? ` · ${n.activeGameId}` : ''}`)
-      .join('\n');
-  }
-
-  renderRegionSelector();
-  updateLibrarySubtitle();
-
-  if (state.pendingDispatch?.job) {
-    renderColdStartBanner(state.pendingDispatch.job);
+  // Ad-hoc external streamers that are not in the catalog connect directly.
+  if (!experience.gcsUri && experience.streamerId && !experience.liveNode) {
+    openPlayer(experience, { reservationId: null, streamerId: experience.streamerId, node: null });
     return;
   }
 
-  const activeSwitchId = state.pendingDispatch?.gameId || summary.switchingTo;
-  if (activeSwitchId) {
-    const target = state.experiences.find((item) => item.id === activeSwitchId);
-    const poolHint = state.pendingDispatch?.poolLabel || summary.switchingPoolLabel || '';
-    els.banner.classList.remove('hidden');
-    els.bannerSpinner.classList.remove('hidden');
-    els.bannerTitle.textContent = `Loading ${target ? target.title : activeSwitchId}${poolHint ? ` on ${poolHint}` : ''}`;
-    els.bannerMessage.textContent = summary.statusMessage || 'Downloading package from GCS and starting Unreal Engine...';
-    els.bannerAction.classList.add('hidden');
-  } else {
-    els.banner.classList.add('hidden');
+  const region = experience.region || state.serverRegion;
+  const launch = {
+    kind: 'requesting',
+    gameId: experience.id,
+    title: experience.title,
+    region,
+    experience,
+    startedAt: Date.now(),
+    reservationId: '',
+    jobId: '',
+    job: null,
+    nodeKey: '',
+    expectedStreamerId: '',
+    poolLabel: '',
+    missedPolls: 0,
+  };
+  state.launch = launch;
+  renderLibrary();
+
+  try {
+    const res = await fetch(`/api/experiences/${encodeURIComponent(experience.id)}/dispatch`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        region,
+        regionOrder: getLatencyOrderedRegions(region),
+        regionPings: state.regionPings,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+
+    // The gateway allows one launch per visitor: show the one already in flight, and say why
+    // inside the dialog (a toast would sit dimmed behind it).
+    if (res.status === 409 && data.launchInProgress) {
+      state.launch = null;
+      const startingTitle = data.activeLaunch?.gameTitle || 'Another experience';
+      const notice = `${startingTitle} was already starting, so ${experience.title} was not started. Cancel to choose something else.`;
+      if (!adoptServerLaunch(data.activeLaunch, notice)) {
+        clearLaunch();
+        showToast('Your previous launch is still being cancelled. Try again in a few seconds.');
+      }
+      return;
+    }
+
+    if (!res.ok) {
+      clearLaunch();
+      showToast(data.error || 'Could not start this experience. Please try again.');
+      await fetchExperiences();
+      return;
+    }
+
+    if (data.status === 'ready' && data.streamerId) {
+      openPlayer(experience, {
+        reservationId: data.reservationId || null,
+        streamerId: data.streamerId,
+        node: data.node || null,
+      });
+      return;
+    }
+
+    if (data.status === 'cold_starting' && data.jobId) {
+      launch.kind = 'cold_start';
+      launch.jobId = data.jobId;
+      launch.job = data.job || null;
+      launch.lastStep = launchStepIndex('cold_start', data.job?.phase);
+      launch.reservationId = data.reservationId || data.job?.reservationId || '';
+      if (data.job?.createdAt) launch.startedAt = Date.parse(data.job.createdAt) || launch.startedAt;
+      openLaunchDialog();
+      startJobPolling(data.jobId);
+      restartPollingInterval();
+      return;
+    }
+
+    if (data.status === 'switching') {
+      launch.kind = 'switching';
+      launch.lastStep = launchStepIndex('switching');
+      launch.reservationId = data.reservationId || '';
+      launch.nodeKey = data.node?.key || '';
+      launch.expectedStreamerId = data.expectedStreamerId || '';
+      launch.poolLabel = data.node?.poolLabel || '';
+      if (data.node?.region) {
+        launch.region = data.node.region;
+        launch.experience = findVariant(launch.gameId, launch.region) || experience;
+      }
+      openLaunchDialog();
+      restartPollingInterval();
+      await fetchExperiences();
+      return;
+    }
+
+    clearLaunch();
+    showToast('Could not start this experience. Please try again.');
+  } catch (err) {
+    clearLaunch();
+    showToast(`Could not start this experience: ${err.message}`);
   }
 }
 
-function syncGenreFilters(experiences) {
-  const genres = [...new Set(experiences.map((item) => item.genre).filter(Boolean))];
-  const baseButtons = [
-    { key: 'all', label: 'All Experiences' },
-    { key: 'live', label: 'Live Now' },
-    { key: 'available', label: 'Ready to Launch' },
-    ...genres.map((g) => ({ key: `genre:${g}`, label: g })),
-  ];
+async function cancelLaunch() {
+  const launch = state.launch;
+  if (!launch) return;
+  if (launch.kind === 'failed') {
+    clearLaunch();
+    return;
+  }
+  if (launch.cancelling) return;
+  launch.cancelling = true;
+  els.launchCancelBtn.disabled = true;
 
-  els.filterBar.innerHTML = baseButtons
-    .map(
-      (b) =>
-        `<button class="chip ${state.filter === b.key ? 'active' : ''}" data-filter="${escapeHtml(b.key)}">${escapeHtml(b.label)}</button>`
-    )
-    .join('');
+  if (launch.jobId) state.dismissedLaunchIds.add(launch.jobId);
+  if (launch.reservationId) state.dismissedLaunchIds.add(launch.reservationId);
 
-  els.filterBar.querySelectorAll('.chip').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.filter = btn.dataset.filter;
-      renderCards();
-      syncGenreFilters(getExperiencesInRegion(state.selectedRegion));
-    });
-  });
+  if (launch.kind === 'cold_start' && launch.jobId) {
+    await fetch(`/api/dispatch/${encodeURIComponent(launch.jobId)}/cancel`, { method: 'POST' }).catch(() => {});
+  } else if (launch.reservationId) {
+    releaseReservation(launch.reservationId);
+  }
+
+  clearLaunch();
+  showToast('Launch cancelled.');
+  fetchExperiences();
 }
 
-function filteredExperiences() {
-  const q = state.search.trim().toLowerCase();
-  return getExperiencesInRegion(state.selectedRegion).filter((item) => {
-    if (state.filter === 'live' && item.status !== 'live') return false;
-    if (state.filter === 'available' && item.status !== 'available' && item.status !== 'live') return false;
-    if (state.filter.startsWith('genre:') && item.genre !== state.filter.slice(6)) return false;
+// A running GPU that is loading a different build has no job to poll: watch the regular
+// status feed until its streamer is up.
+function checkSwitchReady() {
+  const launch = state.launch;
+  if (!launch || launch.kind !== 'switching' || state.activePlayerExperience) return;
 
+  const exp =
+    state.experiences.find(
+      (item) => item.id === launch.gameId && (item.region || state.serverRegion) === launch.region
+    ) || state.experiences.find((item) => item.id === launch.gameId);
+  if (!exp) return;
+
+  // Prefer the exact GPU node we were dispatched onto.
+  const targetNode = state.nodes.find((n) => n.key === launch.nodeKey);
+  if (
+    targetNode &&
+    targetNode.streamerId &&
+    targetNode.playersCount === 0 &&
+    (targetNode.streamerId === launch.expectedStreamerId ||
+      (targetNode.activeGameId === launch.gameId && targetNode.status !== 'switching'))
+  ) {
+    openPlayer(exp, {
+      reservationId: launch.reservationId,
+      streamerId: targetNode.streamerId,
+      node: targetNode,
+    });
+    return;
+  }
+
+  // Fallback: the experience became ready on another free node.
+  if (exp.status === 'live' && exp.streamerId) {
+    openPlayer(exp, {
+      reservationId: launch.reservationId,
+      streamerId: exp.streamerId,
+      node: exp.liveNode || null,
+    });
+  }
+}
+
+// Reconcile this page with what the gateway reports for this visitor on every status poll.
+function syncLaunchWithServer(serverLaunch) {
+  if (state.activePlayerExperience) return;
+  const launch = state.launch;
+
+  if (!launch) {
+    if (serverLaunch) adoptServerLaunch(serverLaunch);
+    return;
+  }
+  if (launch.kind !== 'switching') return;
+
+  checkSwitchReady();
+  if (state.launch !== launch) return; // the player opened
+
+  if (serverLaunch && serverLaunch.reservationId === launch.reservationId) {
+    launch.missedPolls = 0;
+    renderLaunchDialog();
+    return;
+  }
+  // The gateway no longer holds our reservation and the stream never came up.
+  launch.missedPolls = (launch.missedPolls || 0) + 1;
+  if (launch.missedPolls >= 4) {
+    failLaunch('The server took too long to load this experience. Please try again.');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Library: one card per experience
+// ---------------------------------------------------------------------------
+
+function buildCardModels() {
+  return getLibraryGroups()
+    .map((group) => ({ group, ...pickFor(group) }))
+    .filter((model) => model.variant);
+}
+
+function filteredCardModels(models) {
+  const q = state.search.trim().toLowerCase();
+  return models.filter(({ variant: item, launchable }) => {
+    if (state.filter === 'live' && !(launchable && item.status === 'live')) return false;
+    if (state.filter.startsWith('genre:') && item.genre !== state.filter.slice(6)) return false;
     if (!q) return true;
-    const haystack = [
-      item.title,
-      item.subtitle,
-      item.description,
-      item.genre,
-      item.preferredPoolLabel,
-      ...(item.tags || []),
-    ]
+    const haystack = [item.title, item.subtitle, item.description, item.genre, ...(item.tags || [])]
       .join(' ')
       .toLowerCase();
     return haystack.includes(q);
   });
 }
 
-function statusBadgeHtml(experience) {
-  switch (experience.status) {
-    case 'live':
-      return '<span class="badge badge--live"><span class="dot dot--live"></span>Live</span>';
-    case 'switching':
-      return '<span class="badge badge--switching">Launching...</span>';
-    case 'available':
-      return experience.willOverflowOnLaunch
-        ? '<span class="badge badge--available">Overflow Ready</span>'
-        : '<span class="badge badge--available">Ready</span>';
-    case 'standby':
-      return '<span class="badge badge--standby">Standby · On-Demand</span>';
-    case 'busy':
-      return '<span class="badge badge--busy">All GPUs Busy</span>';
-    default:
-      return '<span class="badge badge--offline">Offline</span>';
+function renderFilters(models) {
+  const showTools = models.length >= SEARCH_MIN_EXPERIENCES;
+  els.searchWrap.classList.toggle('hidden', !showTools);
+  els.filterBar.classList.toggle('hidden', !showTools);
+  if (!showTools) {
+    state.filter = 'all';
+    if (state.search) {
+      state.search = '';
+      els.searchInput.value = '';
+    }
+    return;
   }
+
+  const genres = [...new Set(models.map((m) => m.variant.genre).filter(Boolean))];
+  const buttons = [
+    { key: 'all', label: 'All experiences' },
+    { key: 'live', label: 'Ready now' },
+    ...genres.map((g) => ({ key: `genre:${g}`, label: g })),
+  ];
+  if (!buttons.some((b) => b.key === state.filter)) state.filter = 'all';
+
+  setHtml(
+    els.filterBar,
+    buttons
+      .map(
+        (b) =>
+          `<button type="button" role="tab" aria-selected="${state.filter === b.key}" class="chip ${state.filter === b.key ? 'active' : ''}" data-filter="${escapeHtml(b.key)}">${escapeHtml(b.label)}</button>`
+      )
+      .join('')
+  );
 }
 
-function renderCards() {
-  const inRegion = getExperiencesInRegion(state.selectedRegion);
-  const list = filteredExperiences();
-  if (list.length === 0) {
-    els.experiencesGrid.innerHTML = '';
-    els.emptyState.classList.remove('hidden');
+const PLAY_ICON =
+  '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>';
 
-    const region = getRegionMeta(state.selectedRegion);
-    const activeRegion = getRegionMeta(state.serverRegion);
-    if (inRegion.length === 0) {
-      const ms = state.regionPings[region.id];
-      const pingInfo = typeof ms === 'number' ? ` (measured ping: ${ms} ms)` : '';
-      if (els.emptyTitle) {
-        els.emptyTitle.textContent = `No experiences deployed in ${region.area} · ${region.name} yet`;
-      }
-      els.emptyReason.textContent = `This region is currently empty${pingInfo}. Switch to ${activeRegion.area} · ${activeRegion.name} to stream available experiences now.`;
-      if (els.emptyActionBtn) {
-        els.emptyActionBtn.textContent = `Switch to ${activeRegion.area} · ${activeRegion.name}`;
-        els.emptyActionBtn.classList.remove('hidden');
-      }
+function renderCards(models) {
+  if (!state.loaded) {
+    els.emptyState.classList.add('hidden');
+    return;
+  }
+
+  const list = filteredCardModels(models);
+  if (list.length === 0) {
+    setHtml(els.experiencesGrid, '');
+    els.emptyState.classList.remove('hidden');
+    if (models.length === 0) {
+      els.emptyTitle.textContent = 'No experiences available yet';
+      els.emptyReason.textContent = 'Check back soon.';
     } else {
-      if (els.emptyTitle) {
-        els.emptyTitle.textContent = 'No matching experiences found';
-      }
-      els.emptyReason.textContent = 'Try clearing your search filter or check that your GPU VMs are running.';
-      if (els.emptyActionBtn) {
-        els.emptyActionBtn.classList.add('hidden');
-      }
+      els.emptyTitle.textContent = 'No matching experiences';
+      els.emptyReason.textContent = 'Try a different search or filter.';
     }
     return;
   }
 
   els.emptyState.classList.add('hidden');
   const themes = ['cyber', 'emerald', 'sunset', 'amber'];
+  const launch = state.launch;
+  const locked = Boolean(launch);
+  const multiRegion = getServedRegionIds().size > 1;
 
-  els.experiencesGrid.innerHTML = list
-    .map((experience, idx) => {
+  const html = list
+    .map(({ variant: experience, launchable, reason }, idx) => {
       const theme = themes.includes(experience.theme) ? experience.theme : themes[idx % themes.length];
       const coverContent = experience.thumbnailUrl
-        ? `<img src="${escapeHtml(experience.thumbnailUrl)}" alt="${escapeHtml(experience.title)}" loading="lazy" />`
+        ? `<img src="${escapeHtml(experience.thumbnailUrl)}" alt="" loading="lazy" />`
         : `<div class="card-art card-art--${theme}">
              <div class="card-art-grid"></div>
            </div>`;
@@ -1145,58 +1317,69 @@ function renderCards() {
         .map((t) => `<span class="tag">${escapeHtml(t)}</span>`)
         .join('');
 
-      const expRegion = experience.region || state.selectedRegion || state.serverRegion;
-      const isDispatching = state.dispatchBusyId === `${experience.id}@${expRegion}`;
-      let actionHtml = '<button class="btn btn-disabled" disabled>GPU VM Offline</button>';
-      if (isDispatching) {
-        actionHtml = '<button class="btn btn-disabled" disabled>Allocating GPU...</button>';
-      } else if (experience.status === 'live') {
-        actionHtml = `<button class="btn btn-primary" data-action="dispatch" data-id="${escapeHtml(experience.id)}" data-region="${escapeHtml(expRegion)}">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-            Play Now
-          </button>`;
-      } else if (experience.status === 'switching') {
-        actionHtml = '<button class="btn btn-disabled" disabled>Loading on GPU...</button>';
-      } else if (experience.status === 'busy') {
-        actionHtml = '<button class="btn btn-disabled" disabled>All GPUs Busy</button>';
-      } else if (experience.canLaunch) {
-        const launchLabel = experience.status === 'standby' ? 'Start &amp; Play' : 'Launch &amp; Play';
-        actionHtml = `<button class="btn btn-secondary" data-action="dispatch" data-id="${escapeHtml(experience.id)}" data-region="${escapeHtml(expRegion)}">
-            ${launchLabel}
-          </button>`;
+      const isLaunching = locked && launch.gameId === experience.id && launch.kind !== 'failed';
+      let actionHtml;
+      if (isLaunching) {
+        actionHtml = '<button type="button" class="btn btn-disabled" disabled>Starting...</button>';
+      } else if (!launchable) {
+        const label =
+          experience.status === 'busy' ? 'In use' : experience.status === 'switching' ? 'Starting...' : 'Unavailable';
+        actionHtml = `<button type="button" class="btn btn-disabled" disabled>${label}</button>`;
+      } else if (locked) {
+        actionHtml = `<button type="button" class="btn btn-disabled" disabled title="Another experience is starting">${PLAY_ICON}Play</button>`;
+      } else {
+        actionHtml = `<button type="button" class="btn btn-primary" data-action="play" data-id="${escapeHtml(experience.id)}" aria-label="Play ${escapeHtml(experience.title)}">${PLAY_ICON}Play</button>`;
       }
 
-      const cap = experience.eligibleCapacity || {};
-      let footerMeta = 'Start GPU VM to stream';
-      if (experience.status === 'live') {
-        const nodeHint = experience.liveNode?.poolLabel || experience.preferredPoolLabel || 'Dedicated GPU';
-        footerMeta = `Ready on ${nodeHint}`;
-      } else if (experience.status === 'switching') {
-        const targetPool = experience.switchingNode?.poolLabel || experience.preferredPoolLabel || 'GPU';
-        footerMeta = `Starting on ${targetPool}...`;
-      } else if (experience.status === 'available') {
-        footerMeta = experience.willOverflowOnLaunch && experience.overflowPoolLabel
-          ? `Overflow to ${experience.overflowPoolLabel}`
-          : `${cap.free ?? 1} free GPU available`;
-      } else if (experience.status === 'standby') {
-        footerMeta = `${cap.total ?? 1} on-demand GPU zone${(cap.total ?? 1) === 1 ? '' : 's'} · auto-starts`;
-      } else if (experience.status === 'busy') {
-        footerMeta = `${cap.online ?? 0}/${cap.total ?? 0} GPUs in use (1:1)`;
+      const noBreak = (text) => text.replaceAll(' ', '\u00a0');
+      let hint = availabilityHint(experience, launchable);
+      const regionId = experience.region || state.serverRegion;
+      let locationText = '';
+      if (isLaunching) {
+        // Follow the launch itself: the gateway may have moved it to another location.
+        hint = 'Starting...';
+        locationText = regionLabel(launch.region);
+      } else if (launchable && reason === 'pinned-unavailable') {
+        locationText = `Not available in ${noBreak(getRegionMeta(state.pinnedRegion).name)}. Using ${noBreak(regionLabel(regionId))}`;
+      } else if (launchable && multiRegion) {
+        locationText = regionLabel(regionId);
       }
 
-      const poolBadgeHtml = experience.preferredPoolLabel
-        ? `<span class="pool-tag" title="Preferred GPU Pool${experience.allowPoolOverflow ? ' (overflow enabled)' : ' (strict)'}">${escapeHtml(experience.preferredPoolLabel)}</span>`
+      let badgeHtml = '';
+      if (launchable && experience.status === 'live') {
+        badgeHtml = '<span class="badge badge--live"><span class="dot dot--live"></span>Ready now</span>';
+      } else if (!launchable && experience.status === 'busy') {
+        badgeHtml = '<span class="badge badge--busy">In use</span>';
+      } else if (!launchable && experience.status === 'switching') {
+        badgeHtml = '<span class="badge badge--switching">Starting</span>';
+      }
+
+      // Stream and hardware details are for operators only.
+      const specsHtml = state.isAdmin
+        ? `<div class="spec-pills">
+             <span class="spec-pill">${escapeHtml(experience.resolution)}</span>
+             <span class="spec-pill">${escapeHtml(experience.codec)}</span>
+           </div>`
         : '';
+      const poolBadgeHtml =
+        state.isAdmin && experience.preferredPoolLabel
+          ? `<span class="pool-tag" title="Preferred GPU pool${experience.allowPoolOverflow ? ' (overflow enabled)' : ' (strict)'}">${escapeHtml(experience.preferredPoolLabel)}</span>`
+          : '';
+
+      const cardState = isLaunching
+        ? 'switching'
+        : launchable
+        ? experience.status
+        : experience.status === 'busy'
+        ? 'busy'
+        : 'offline';
 
       return `
-        <article class="experience-card experience-card--${escapeHtml(experience.status)}">
+        <article class="experience-card experience-card--${escapeHtml(cardState)}">
           <div class="card-cover">
             <div class="cover-badges">
-              ${statusBadgeHtml(experience)}
-              <div class="spec-pills">
-                <span class="spec-pill">${escapeHtml(experience.resolution)}</span>
-                <span class="spec-pill">${escapeHtml(experience.codec)}</span>
-              </div>
+              ${badgeHtml || '<span></span>'}
+              ${specsHtml}
             </div>
             ${coverContent}
           </div>
@@ -1212,7 +1395,10 @@ function renderCards() {
             ${tagsHtml ? `<div class="card-tags">${tagsHtml}</div>` : ''}
 
             <div class="card-footer">
-              <span class="players-meta">${escapeHtml(footerMeta)}</span>
+              <div class="card-availability">
+                <span class="card-hint">${escapeHtml(hint)}</span>
+                ${locationText ? `<span class="card-location">${escapeHtml(locationText)}</span>` : ''}
+              </div>
               ${actionHtml}
             </div>
           </div>
@@ -1220,50 +1406,89 @@ function renderCards() {
     })
     .join('');
 
-  els.experiencesGrid.querySelectorAll('[data-action="dispatch"]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const experience = state.experiences.find(
-        (item) => item.id === btn.dataset.id && (item.region || state.serverRegion) === btn.dataset.region
-      );
-      if (experience) dispatchAndPlay(experience);
-    });
-  });
+  setHtml(els.experiencesGrid, html);
 }
 
-function checkPendingDispatchReady() {
-  if (!state.pendingDispatch || state.activePlayerExperience) return;
-  const pending = state.pendingDispatch;
-  const exp = state.experiences.find(
-    (item) => item.id === pending.gameId && (!pending.region || (item.region || state.serverRegion) === pending.region)
-  );
-  if (!exp) return;
+function renderStatusPill(models) {
+  els.gpuPill.className = 'status-pill';
+  const summary = state.summary || {};
 
-  // Prefer the exact GPU node we dispatched onto
-  const targetNode = state.nodes.find((n) => n.key === pending.nodeKey);
-  if (
-    targetNode &&
-    targetNode.streamerId &&
-    targetNode.playersCount === 0 &&
-    (targetNode.streamerId === pending.expectedStreamerId ||
-      (targetNode.activeGameId === pending.gameId && targetNode.status !== 'switching'))
-  ) {
-    showToast(`"${exp.title}" is now live on ${targetNode.poolLabel}!`);
-    openPlayer(exp, {
-      reservationId: pending.reservationId,
-      streamerId: targetNode.streamerId,
-      node: targetNode,
-    });
+  if (!state.loaded) {
+    els.gpuPill.classList.add('status-pill--muted');
+    els.gpuPillText.textContent = 'Checking servers...';
     return;
   }
 
-  // Fallback: if the experience became live and ready on another free node
-  if (exp.status === 'live' && exp.streamerId) {
-    showToast(`"${exp.title}" is now live!`);
-    openPlayer(exp, {
-      reservationId: pending.reservationId,
-      streamerId: exp.streamerId,
-      node: exp.liveNode || null,
-    });
+  // Operators see the fleet; visitors see whether they can play.
+  if (state.isAdmin) {
+    const totalNodes = summary.totalNodes ?? 0;
+    const onlineNodes = summary.onlineNodes ?? 0;
+    const freeNodes = summary.freeNodes ?? 0;
+    const switchingNodes = summary.switchingNodes ?? 0;
+    if (onlineNodes > 0 && freeNodes > 0) {
+      els.gpuPill.classList.add('status-pill--live');
+      els.gpuPillText.textContent = `${freeNodes}/${onlineNodes} GPUs free`;
+    } else if (switchingNodes > 0 || summary.switchingTo) {
+      els.gpuPill.classList.add('status-pill--warn');
+      els.gpuPillText.textContent = 'Launching on GPU...';
+    } else if (onlineNodes > 0) {
+      els.gpuPill.classList.add('status-pill--warn');
+      els.gpuPillText.textContent = `0/${onlineNodes} GPUs free`;
+    } else {
+      els.gpuPill.classList.add('status-pill--muted');
+      els.gpuPillText.textContent = state.onDemandMode
+        ? `0/${totalNodes} GPUs running (on demand)`
+        : 'All GPUs offline';
+    }
+    els.gpuPill.title = state.nodes
+      .map((n) => `${n.name} (${n.poolLabel}): ${n.status}${n.activeGameId ? ` · ${n.activeGameId}` : ''}`)
+      .join('\n');
+    return;
+  }
+
+  els.gpuPill.title = '';
+  const anyReady = models.some((m) => m.launchable && m.variant.status === 'live');
+  const anyLaunchable = models.some((m) => m.launchable);
+  if (anyReady) {
+    els.gpuPill.classList.add('status-pill--live');
+    els.gpuPillText.textContent = 'Ready to play';
+  } else if (anyLaunchable) {
+    els.gpuPillText.textContent = 'Press Play to start';
+  } else if (models.length > 0) {
+    els.gpuPill.classList.add('status-pill--warn');
+    els.gpuPillText.textContent = 'All servers are busy';
+  } else {
+    els.gpuPill.classList.add('status-pill--muted');
+    els.gpuPillText.textContent = 'No servers available';
+  }
+}
+
+function renderLibrary() {
+  const models = buildCardModels();
+  renderRegionControl();
+  renderFilters(models);
+  renderCards(models);
+  renderStatusPill(models);
+}
+
+function renderStatusHeader(data) {
+  const { user, portalTitle, serverRegion } = data;
+  if (portalTitle) {
+    document.title = portalTitle;
+    if (els.portalTitle) els.portalTitle.textContent = portalTitle;
+  }
+  if (serverRegion) {
+    state.serverRegion = serverRegion;
+  }
+  state.onDemandMode = Boolean(data.onDemandMode);
+  state.isAdmin = Boolean(user?.isAdmin);
+
+  if (user?.email) {
+    els.userEmail.textContent = user.email;
+    els.userAvatar.textContent = user.email[0].toUpperCase();
+  }
+  if (els.adminLink) {
+    els.adminLink.classList.toggle('hidden', !state.isAdmin);
   }
 }
 
@@ -1381,22 +1606,22 @@ async function fetchExperiences() {
     state.pools = data.pools || [];
     state.nodes = data.nodes || [];
     state.summary = data.summary || {};
+    state.loaded = true;
 
     renderStatusHeader(data);
     renderLobby(data.lobby);
-    syncGenreFilters(getExperiencesInRegion(state.selectedRegion));
-    renderCards();
-    checkPendingDispatchReady();
+    renderLibrary();
+    syncLaunchWithServer(data.activeLaunch || null);
   } catch (err) {
     els.gpuPill.className = 'status-pill status-pill--muted';
-    els.gpuPillText.textContent = 'Signalling unreachable';
+    els.gpuPillText.textContent = 'Connection problem';
     console.error('Failed to fetch /api/experiences:', err);
   }
 }
 
 function restartPollingInterval() {
   if (state.pollTimer) clearInterval(state.pollTimer);
-  const intervalMs = state.pendingDispatch ? 2500 : 5000;
+  const intervalMs = state.launch ? 2500 : 5000;
   state.pollTimer = setInterval(() => {
     if (!state.activePlayerExperience) fetchExperiences();
   }, intervalMs);
@@ -1404,39 +1629,81 @@ function restartPollingInterval() {
 
 els.searchInput.addEventListener('input', (e) => {
   state.search = e.target.value;
-  renderCards();
+  renderLibrary();
 });
 
-els.regionRetestBtn?.addEventListener('click', () => {
-  runRegionPingTests();
+els.filterBar.addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-filter]');
+  if (!chip) return;
+  state.filter = chip.dataset.filter;
+  renderLibrary();
 });
 
-els.regionBestBtn?.addEventListener('click', () => {
-  const bestAvailable = getLowestPingRegion(true);
-  const targetId = bestAvailable ? bestAvailable.region.id : state.serverRegion;
-  const target = getRegionMeta(targetId);
-  state.selectedRegion = target.id;
-  state.filter = 'all';
-  renderRegionSelector();
-  updateLibrarySubtitle();
-  syncGenreFilters(getExperiencesInRegion(state.selectedRegion));
-  renderCards();
-  const ms = state.regionPings[target.id];
-  showToast(`Selected ${target.area} · ${target.name}${typeof ms === 'number' ? ` (${ms} ms)` : ''}.`);
+// One delegated handler for every Play button, so cards can be re-rendered freely.
+els.experiencesGrid.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-action="play"]');
+  if (!btn || btn.disabled) return;
+  startLaunch(btn.dataset.id);
 });
 
-els.emptyActionBtn?.addEventListener('click', () => {
-  state.selectedRegion = state.serverRegion;
-  state.filter = 'all';
-  renderRegionSelector();
-  updateLibrarySubtitle();
-  syncGenreFilters(getExperiencesInRegion(state.selectedRegion));
-  renderCards();
+els.regionBtn.addEventListener('click', () => {
+  if (isRegionMenuOpen()) closeRegionMenu();
+  else openRegionMenu();
+});
+
+els.regionMenu.addEventListener('click', (e) => {
+  const option = e.target.closest('button');
+  if (!option || option.disabled) return;
+  if (option.dataset.action === 'retest') {
+    runRegionPingTests();
+    return;
+  }
+  setPinnedRegion(option.dataset.region || '');
+  closeRegionMenu({ focusButton: true });
+  renderLibrary();
+});
+
+els.regionMenu.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+  const items = [...els.regionMenu.querySelectorAll('button:not(:disabled)')];
+  if (items.length === 0) return;
+  e.preventDefault();
+  const idx = items.indexOf(document.activeElement);
+  let next = 0;
+  if (e.key === 'ArrowDown') next = idx < 0 ? 0 : (idx + 1) % items.length;
+  else if (e.key === 'ArrowUp') next = idx <= 0 ? items.length - 1 : idx - 1;
+  else if (e.key === 'End') next = items.length - 1;
+  items[next].focus();
+});
+
+document.addEventListener('click', (e) => {
+  if (isRegionMenuOpen() && !els.regionControl.contains(e.target)) closeRegionMenu();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && isRegionMenuOpen()) {
+    closeRegionMenu({ focusButton: true });
+  }
+});
+
+els.launchCancelBtn.addEventListener('click', cancelLaunch);
+
+els.launchRetryBtn.addEventListener('click', () => {
+  const gameId = state.launch?.gameId;
+  clearLaunch();
+  if (gameId) startLaunch(gameId);
+});
+
+// Esc must not silently hide a launch that is still running on the server: it only closes the
+// dialog once the launch has failed. Cancelling takes the Cancel button.
+els.launchDialog.addEventListener('cancel', (e) => {
+  e.preventDefault();
+  if (state.launch?.kind === 'failed') clearLaunch();
 });
 
 els.refreshBtn.addEventListener('click', () => {
   fetchExperiences();
-  showToast('Refreshed experience and GPU pool status.');
+  showToast('Refreshed.');
 });
 
 els.playerFrame.addEventListener('load', () => {
@@ -1555,12 +1822,11 @@ window.addEventListener('pagehide', () => {
   if (state.activeSession?.reservationId) {
     releaseReservation(state.activeSession.reservationId, true);
   }
-  if (state.pendingDispatch?.reservationId) {
-    releaseReservation(state.pendingDispatch.reservationId, true);
-  }
+  // A launch in flight is deliberately left alone: a reload re-attaches to it, and the gateway
+  // cancels it by itself if this page never comes back.
 });
 
-renderRegionSelector();
+renderLibrary();
 fetchExperiences();
 runRegionPingTests();
 restartPollingInterval();
