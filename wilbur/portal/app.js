@@ -147,7 +147,7 @@ function buildPlayerUrl(experience, explicitStreamerId = '') {
   const params = new URLSearchParams({
     AutoConnect: 'true',
     AutoPlayVideo: 'true',
-    MatchViewportRes: 'true',
+    MatchViewportRes: 'false',
     UseMic: 'true',
     HoveringMouse: state.hoveringMouse ? 'true' : 'false',
     SuppressBrowserKeys: 'true',

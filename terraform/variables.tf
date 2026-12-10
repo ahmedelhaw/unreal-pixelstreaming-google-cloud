@@ -336,6 +336,12 @@ variable "gpu_driver_installer_url" {
   description = "Pinned official Google Cloud NVIDIA GPU driver installer for Windows GCE VMs (supports G4 / RTX PRO 6000 and G2 / NVIDIA L4 vWS drivers)."
 }
 
+variable "gpu_enable_secure_boot" {
+  type        = bool
+  default     = true
+  description = "Enable Shielded VM Secure Boot on Windows GPU VMs (required when org policy constraints/compute.requireShieldedVm is enforced; Windows NVIDIA vWS drivers are WHQL-signed)."
+}
+
 variable "gpu_pools" {
   type = map(object({
     display_name   = optional(string, "")

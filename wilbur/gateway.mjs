@@ -66,6 +66,7 @@ const GPU_ADMIN_USERNAME = (process.env.GPU_ADMIN_USERNAME || 'pixeladmin').trim
 const GPU_ADMIN_PASSWORD_SECRET = (process.env.GPU_ADMIN_PASSWORD_SECRET || '').trim();
 const GPU_BRIDGE_SECRET = (process.env.GPU_BRIDGE_SECRET || '').trim();
 const GPU_VPC_CIDRS = (process.env.GPU_VPC_CIDRS || '').trim();
+const GPU_ENABLE_SECURE_BOOT = (process.env.GPU_ENABLE_SECURE_BOOT || 'true').toLowerCase() !== 'false';
 
 const ENFORCE_IAP_HEADER = (process.env.ENFORCE_IAP_HEADER || 'false').toLowerCase() === 'true';
 const IS_CLOUD_RUN = Boolean((process.env.K_SERVICE || '').trim());
@@ -1278,7 +1279,7 @@ async function gceInsertInstance(node, game, { spot = true } = {}) {
           automaticRestart: true,
         },
     shieldedInstanceConfig: {
-      enableSecureBoot: false,
+      enableSecureBoot: GPU_ENABLE_SECURE_BOOT,
       enableVtpm: true,
       enableIntegrityMonitoring: true,
     },

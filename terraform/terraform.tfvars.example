@@ -87,7 +87,7 @@ games = [
     gcs_object          = "builds/tensor_spaces/"
     resolution          = "1920x1080"
     codec               = "H264"
-    extra_args          = "-MaxFPS=60 -PixelStreamingWebRTCFps=60 -ExecCmds=\"t.MaxFPS 60\""
+    extra_args          = "-MaxFPS=60 -PixelStreamingWebRTCFps=60 -AVCodecs.NvEnc.D3D12UsesCUDA=true -ExecCmds=\"t.MaxFPS 60\""
     default             = true
     preferred_pool      = "g4"
     allow_pool_overflow = true
@@ -104,7 +104,7 @@ games = [
     gcs_object          = "packages/unrealapp.zip"
     resolution          = "1920x1080"
     codec               = "H264"
-    extra_args          = "-MaxFPS=60 -PixelStreamingWebRTCFps=60 -ExecCmds=\"t.MaxFPS 60\""
+    extra_args          = "-MaxFPS=60 -PixelStreamingWebRTCFps=60 -AVCodecs.NvEnc.D3D12UsesCUDA=true -ExecCmds=\"t.MaxFPS 60\""
     default             = false
     preferred_pool      = "g2"
     allow_pool_overflow = true

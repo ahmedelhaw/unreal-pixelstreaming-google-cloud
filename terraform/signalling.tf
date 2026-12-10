@@ -396,6 +396,10 @@ resource "google_cloud_run_v2_service" "wilbur" {
         value = join(",", local.all_subnet_cidrs)
       }
       env {
+        name  = "GPU_ENABLE_SECURE_BOOT"
+        value = var.gpu_enable_secure_boot ? "true" : "false"
+      }
+      env {
         name  = "UNREAL_BUILDS_BUCKET"
         value = var.unreal_builds_bucket
       }

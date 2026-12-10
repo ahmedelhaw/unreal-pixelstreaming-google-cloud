@@ -233,7 +233,7 @@ resource "google_compute_instance" "gpu_pool" {
   }
 
   shielded_instance_config {
-    enable_secure_boot          = false
+    enable_secure_boot          = var.gpu_enable_secure_boot
     enable_vtpm                 = true
     enable_integrity_monitoring = true
   }
