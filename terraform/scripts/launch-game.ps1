@@ -337,6 +337,8 @@ $stopFile = '__STOPFILE__'
 $log = '__LOGFILE__'
 $stderrLog = '__STDERRLOG__'
 $stderrTmp = '__STDERRTMP__'
+# Prevent llama.cpp/ggml-cuda CUDA Graph aborts when sharing Blackwell WDDM GPU with UE D3D12 + NVENC
+$env:GGML_CUDA_DISABLE_GRAPHS = '1'
 while ($true) {
   if (Test-Path $stopFile) { Start-Sleep -Seconds 10; continue }
   if ((Test-Path $log) -and ((Get-Item $log).Length -gt 20MB)) {
