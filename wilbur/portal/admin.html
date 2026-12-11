@@ -335,6 +335,37 @@
     </form>
   </dialog>
 
+  <dialog id="node-logs-dialog" class="logs-dialog" aria-labelledby="logs-dialog-title">
+    <div class="logs-dialog-header">
+      <div>
+        <h3 id="logs-dialog-title">GPU server logs</h3>
+        <p id="logs-dialog-subtitle" class="logs-dialog-subtitle"></p>
+      </div>
+      <button id="logs-close-btn" type="button" class="admin-action-btn admin-action-btn--text admin-action-btn--sm" aria-label="Close logs">Close</button>
+    </div>
+    <div class="logs-toolbar">
+      <div id="logs-source-tabs" class="chip-group" role="tablist" aria-label="Log source">
+        <button type="button" class="chip chip--active" role="tab" aria-selected="true" data-log-source="runner">Runner</button>
+        <button type="button" class="chip" role="tab" aria-selected="false" data-log-source="crashes">Crashes</button>
+        <button type="button" class="chip" role="tab" aria-selected="false" data-log-source="bridge">Bridge</button>
+        <button type="button" class="chip" role="tab" aria-selected="false" data-log-source="launcher">Launcher</button>
+        <button type="button" class="chip" role="tab" aria-selected="false" data-log-source="bootstrap">Bootstrap</button>
+        <button type="button" class="chip" role="tab" aria-selected="false" data-log-source="unreal">Unreal</button>
+      </div>
+      <div class="logs-toolbar-actions">
+        <select id="logs-lines-select" class="admin-select" aria-label="Number of lines">
+          <option value="100">Last 100 lines</option>
+          <option value="250" selected>Last 250 lines</option>
+          <option value="500">Last 500 lines</option>
+        </select>
+        <button id="logs-refresh-btn" type="button" class="admin-action-btn admin-action-btn--sm">Refresh</button>
+        <button id="logs-copy-btn" type="button" class="admin-action-btn admin-action-btn--sm">Copy</button>
+      </div>
+    </div>
+    <div id="logs-meta" class="logs-meta mono"></div>
+    <pre id="logs-content" class="logs-pre" aria-live="polite">Select a log source...</pre>
+  </dialog>
+
   <div id="toast" class="toast hidden" role="alert"></div>
 
   <script type="module" src="/portal/admin.js"></script>

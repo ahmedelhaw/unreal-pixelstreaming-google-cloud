@@ -4,7 +4,7 @@
 # Bridges local Unreal Engine Pixel Streaming (ws://127.0.0.1:8888) to Wilbur
 # running in Google Cloud Run via Direct VPC Egress (http://+:8890/bridge),
 # authenticated with a shared Secret Manager Bearer token.
-# Also serves authenticated GET /status and POST /switch for the Arcade UI.
+# Also serves authenticated GET /status, GET /logs, and POST /switch for the Arcade UI.
 # ============================================================================
 
 param(
@@ -346,6 +346,281 @@ public class PixelStreamingVpcBridge
         });
     }
 
+    private static string FindLatestUnderSystemProfile(string savedSubDir, string searchPattern, bool recursive)
+    {
+        string bestPath = null;
+        DateTime bestTime = DateTime.MinValue;
+        try
+        {
+            string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            if (string.IsNullOrEmpty(winDir)) winDir = @"C:\Windows";
+            string localAppData = Path.Combine(winDir, "System32", "config", "systemprofile", "AppData", "Local");
+            if (!Directory.Exists(localAppData)) return null;
+
+            string[] projectDirs = Directory.GetDirectories(localAppData);
+            foreach (string projDir in projectDirs)
+            {
+                string targetDir = Path.Combine(projDir, "Saved", savedSubDir);
+                if (!Directory.Exists(targetDir)) continue;
+                try
+                {
+                    SearchOption opt = recursive ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
+                    string[] files = Directory.GetFiles(targetDir, searchPattern, opt);
+                    foreach (string f in files)
+                    {
+                        try
+                        {
+                            DateTime mtime = File.GetLastWriteTimeUtc(f);
+                            if (mtime > bestTime)
+                            {
+                                bestTime = mtime;
+                                bestPath = f;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return bestPath;
+    }
+
+    private static string ReadTailOfFile(string filePath, int maxLines, int maxBytes, out bool truncated, out long sizeBytes, out string updatedAt)
+    {
+        truncated = false;
+        sizeBytes = 0;
+        updatedAt = "";
+        if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+        {
+            return "";
+        }
+
+        var fi = new FileInfo(filePath);
+        sizeBytes = fi.Length;
+        updatedAt = fi.LastWriteTimeUtc.ToString("o");
+        if (sizeBytes == 0) return "";
+
+        long startOffset = 0;
+        if (sizeBytes > maxBytes)
+        {
+            startOffset = sizeBytes - maxBytes;
+            truncated = true;
+        }
+
+        byte[] data;
+        using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            fs.Seek(startOffset, SeekOrigin.Begin);
+            int toRead = (int)(sizeBytes - startOffset);
+            data = new byte[toRead];
+            int offset = 0;
+            while (offset < toRead)
+            {
+                int n = fs.Read(data, offset, toRead - offset);
+                if (n <= 0) break;
+                offset += n;
+            }
+            if (offset < toRead)
+            {
+                Array.Resize(ref data, offset);
+            }
+        }
+
+        string text = Encoding.UTF8.GetString(data);
+        if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1);
+        if (startOffset > 0)
+        {
+            int firstNl = text.IndexOf('\n');
+            if (firstNl >= 0 && firstNl + 1 < text.Length)
+            {
+                text = text.Substring(firstNl + 1);
+            }
+        }
+
+        string[] allLines = text.Replace("\r\n", "\n").Split('\n');
+        int endIdx = allLines.Length;
+        if (endIdx > 0 && allLines[endIdx - 1] == "") endIdx--;
+
+        if (endIdx > maxLines)
+        {
+            truncated = true;
+            int startLine = endIdx - maxLines;
+            return string.Join("\n", allLines, startLine, maxLines);
+        }
+        return string.Join("\n", allLines, 0, endIdx);
+    }
+
+    private static string ReadCrashLogs(int maxLines, int maxBytes, out string pathDesc, out string updatedAt, out bool truncated)
+    {
+        truncated = false;
+        updatedAt = DateTime.UtcNow.ToString("o");
+        pathDesc = "Windows Application Event Log + Unreal Saved\\Crashes";
+        var sb = new StringBuilder();
+        int maxEvents = Math.Min(Math.Max(maxLines / 5, 10), 40);
+        int foundEvents = 0;
+
+        sb.AppendLine("=== Windows Application Event Log (Recent Crash / Error Entries) ===");
+        try
+        {
+            using (var evLog = new EventLog("Application"))
+            {
+                int total = evLog.Entries.Count;
+                int scanned = 0;
+                DateTime latestTs = DateTime.MinValue;
+                for (int i = total - 1; i >= 0 && scanned < 600 && foundEvents < maxEvents; i--)
+                {
+                    scanned++;
+                    EventLogEntry entry;
+                    try { entry = evLog.Entries[i]; }
+                    catch { continue; }
+
+                    if (entry.EntryType != EventLogEntryType.Error && entry.EntryType != EventLogEntryType.Warning)
+                    {
+                        continue;
+                    }
+
+                    string src = entry.Source ?? "";
+                    string msg = entry.Message ?? "";
+                    bool relevant =
+                        src.Equals("Application Error", StringComparison.OrdinalIgnoreCase) ||
+                        src.Equals("Windows Error Reporting", StringComparison.OrdinalIgnoreCase) ||
+                        src.Equals(".NET Runtime", StringComparison.OrdinalIgnoreCase) ||
+                        msg.IndexOf("Unreal", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        msg.IndexOf("Shipping.exe", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        msg.IndexOf("PixelStreaming", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        msg.IndexOf("nvwgf", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        msg.IndexOf("nvEncode", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                    if (!relevant) continue;
+
+                    DateTime utc = entry.TimeGenerated.ToUniversalTime();
+                    if (utc > latestTs) latestTs = utc;
+                    long eventId = entry.InstanceId & 0xFFFF;
+                    sb.AppendLine("[" + utc.ToString("s") + "Z] [" + entry.EntryType + "] " + src + " (EventID " + eventId + ")");
+                    sb.AppendLine(msg.Trim());
+                    sb.AppendLine("---");
+                    foundEvents++;
+                }
+                if (latestTs > DateTime.MinValue)
+                {
+                    updatedAt = latestTs.ToString("o");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine("(Could not read Windows Application Event Log: " + ex.Message + ")");
+        }
+
+        if (foundEvents == 0)
+        {
+            sb.AppendLine("(No recent application crash entries found in the last 600 Application log events.)");
+        }
+
+        string crashXml = FindLatestUnderSystemProfile("Crashes", "CrashContext.runtime-xml", true);
+        if (!string.IsNullOrEmpty(crashXml) && File.Exists(crashXml))
+        {
+            sb.AppendLine();
+            sb.AppendLine("=== Latest Unreal CrashContext: " + crashXml + " ===");
+            bool xmlTrunc;
+            long xmlSize;
+            string xmlUpdated;
+            string xmlBody = ReadTailOfFile(crashXml, 120, 16384, out xmlTrunc, out xmlSize, out xmlUpdated);
+            sb.AppendLine(xmlBody);
+        }
+
+        string result = sb.ToString();
+        if (result.Length > maxBytes)
+        {
+            truncated = true;
+            result = result.Substring(0, maxBytes);
+        }
+        return result;
+    }
+
+    private string BuildLogsJson(string source, int lines, out int statusCode)
+    {
+        statusCode = 200;
+        string normalized = string.IsNullOrWhiteSpace(source) ? "runner" : source.Trim().ToLowerInvariant();
+        if (lines < 1) lines = 200;
+        if (lines > 1000) lines = 1000;
+        const int maxBytes = 262144;
+
+        string runnerPath = Path.Combine(_baseDir, "logs", "unreal-runner.log");
+        string bridgePath = _logFile;
+        string launcherPath = Path.Combine(_baseDir, "logs", "launcher.log");
+        string bootstrapPath = Path.Combine(_baseDir, "logs", "bootstrap.log");
+        string unrealLogPath = FindLatestUnderSystemProfile("Logs", "*.log", false);
+
+        var sources = new object[]
+        {
+            new { id = "runner", label = "Runner", available = File.Exists(runnerPath) },
+            new { id = "crashes", label = "Crashes", available = true },
+            new { id = "bridge", label = "Bridge", available = File.Exists(bridgePath) },
+            new { id = "launcher", label = "Launcher", available = File.Exists(launcherPath) },
+            new { id = "bootstrap", label = "Bootstrap", available = File.Exists(bootstrapPath) },
+            new { id = "unreal", label = "Unreal", available = !string.IsNullOrEmpty(unrealLogPath) && File.Exists(unrealLogPath) }
+        };
+
+        var serializer = new JavaScriptSerializer();
+        serializer.MaxJsonLength = 4 * 1024 * 1024;
+
+        string path = null;
+        string content = "";
+        bool truncated = false;
+        long sizeBytes = 0;
+        string updatedAt = "";
+        bool exists = false;
+
+        if (normalized == "crashes")
+        {
+            content = ReadCrashLogs(lines, maxBytes, out path, out updatedAt, out truncated);
+            sizeBytes = Encoding.UTF8.GetByteCount(content);
+            exists = true;
+        }
+        else
+        {
+            if (normalized == "runner") path = runnerPath;
+            else if (normalized == "bridge") path = bridgePath;
+            else if (normalized == "launcher") path = launcherPath;
+            else if (normalized == "bootstrap") path = bootstrapPath;
+            else if (normalized == "unreal") path = unrealLogPath ?? "";
+            else
+            {
+                statusCode = 400;
+                return serializer.Serialize(new
+                {
+                    ok = false,
+                    error = "Invalid log source. Allowed: runner, crashes, bridge, launcher, bootstrap, unreal.",
+                    sources = sources
+                });
+            }
+
+            exists = !string.IsNullOrEmpty(path) && File.Exists(path);
+            if (exists)
+            {
+                content = ReadTailOfFile(path, lines, maxBytes, out truncated, out sizeBytes, out updatedAt);
+            }
+        }
+
+        return serializer.Serialize(new
+        {
+            ok = true,
+            nodeKey = _nodeKey,
+            source = normalized,
+            path = path ?? "",
+            exists = exists,
+            lines = lines,
+            truncated = truncated,
+            sizeBytes = sizeBytes,
+            updatedAt = updatedAt,
+            content = content,
+            sources = sources
+        });
+    }
+
     private bool TriggerGameSwitch(string body, out string busyError)
     {
         busyError = null;
@@ -441,6 +716,25 @@ public class PixelStreamingVpcBridge
                 byte[] bytes = Encoding.UTF8.GetBytes(BuildStatusJson());
                 ctx.Response.ContentType = "application/json";
                 ctx.Response.StatusCode = 200;
+                ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                ctx.Response.Close();
+                return;
+            }
+
+            if (path == "/logs" && ctx.Request.HttpMethod == "GET")
+            {
+                string source = ctx.Request.QueryString["source"] ?? "runner";
+                int lines = 200;
+                int parsedLines;
+                if (int.TryParse(ctx.Request.QueryString["lines"], out parsedLines))
+                {
+                    lines = parsedLines;
+                }
+                int logsStatus;
+                string logsJson = BuildLogsJson(source, lines, out logsStatus);
+                byte[] bytes = Encoding.UTF8.GetBytes(logsJson);
+                ctx.Response.ContentType = "application/json";
+                ctx.Response.StatusCode = logsStatus;
                 ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
                 ctx.Response.Close();
                 return;

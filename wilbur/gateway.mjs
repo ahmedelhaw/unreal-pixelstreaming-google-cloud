@@ -3909,6 +3909,56 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const nodeLogsMatch = pathname.match(/^\/api\/admin\/nodes\/([^/]+)\/logs$/);
+    if (nodeLogsMatch && req.method === 'GET') {
+      const nodeKey = decodeURIComponent(nodeLogsMatch[1]);
+      const node = gpuBridgeState.get(nodeKey);
+      if (!node) {
+        res.writeHead(404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: `GPU node '${nodeKey}' not found.` }));
+        return;
+      }
+      if (!node.online || !node.url) {
+        res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: `GPU node '${node.name}' is offline.` }));
+        return;
+      }
+      const rawSource = (parsedUrl.searchParams.get('source') || 'runner').trim().toLowerCase();
+      if (!/^[a-z0-9_-]{1,24}$/.test(rawSource)) {
+        res.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: 'Invalid log source.' }));
+        return;
+      }
+      const parsedLines = parseInt(parsedUrl.searchParams.get('lines') || '200', 10);
+      const lines = Number.isFinite(parsedLines) ? Math.min(Math.max(parsedLines, 1), 1000) : 200;
+      const baseUrl = String(node.url).replace(/\/+$/, '');
+      const logsUrl = `${baseUrl}/logs?source=${encodeURIComponent(rawSource)}&lines=${lines}`;
+      try {
+        const upstream = await fetch(logsUrl, {
+          method: 'GET',
+          headers: STREAMER_BRIDGE_TOKEN ? { Authorization: `Bearer ${STREAMER_BRIDGE_TOKEN}` } : {},
+          signal: AbortSignal.timeout(10000),
+        });
+        if (upstream.status === 404) {
+          res.writeHead(501, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(
+            JSON.stringify({
+              ok: false,
+              error: `GPU VM '${node.name}' is running an older streamer-bridge.ps1 without /logs support. Restart the VM after terraform apply to update it.`,
+            })
+          );
+          return;
+        }
+        const text = await upstream.text();
+        res.writeHead(upstream.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(text);
+      } catch (err) {
+        res.writeHead(502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: false, error: `Failed to fetch logs from ${node.name}: ${err.message}` }));
+      }
+      return;
+    }
+
     const nodeReleaseMatch = pathname.match(/^\/api\/admin\/nodes\/([^/]+)\/release$/);
     if (nodeReleaseMatch && req.method === 'POST') {
       const nodeKey = decodeURIComponent(nodeReleaseMatch[1]);

@@ -69,6 +69,16 @@ const els = {
   confirmTitle: document.getElementById('confirm-title'),
   confirmMessage: document.getElementById('confirm-message'),
   confirmOk: document.getElementById('confirm-ok'),
+  logsDialog: document.getElementById('node-logs-dialog'),
+  logsTitle: document.getElementById('logs-dialog-title'),
+  logsSubtitle: document.getElementById('logs-dialog-subtitle'),
+  logsCloseBtn: document.getElementById('logs-close-btn'),
+  logsSourceTabs: document.getElementById('logs-source-tabs'),
+  logsLinesSelect: document.getElementById('logs-lines-select'),
+  logsRefreshBtn: document.getElementById('logs-refresh-btn'),
+  logsCopyBtn: document.getElementById('logs-copy-btn'),
+  logsMeta: document.getElementById('logs-meta'),
+  logsContent: document.getElementById('logs-content'),
   toast: document.getElementById('toast'),
 };
 
@@ -801,6 +811,16 @@ function renderNodes(data) {
                 >
                   ${pendingSyncNodes.has(n.key) ? 'Updating...' : 'Update build'}
                 </button>
+                <button
+                  type="button"
+                  class="admin-action-btn admin-action-btn--sm"
+                  data-node-logs="${esc(n.key)}"
+                  data-node-logs-name="${esc(n.name)}"
+                  ${!n.online ? 'disabled' : ''}
+                  title="Inspect read-only runner, crash, bridge and launcher logs from this GPU VM"
+                >
+                  Logs
+                </button>
                 ${
                   r
                     ? `<button type="button" class="admin-action-btn admin-action-btn--danger admin-action-btn--sm" data-node-release="${esc(n.key)}">Release hold</button>`
@@ -1478,8 +1498,123 @@ els.nodesTbody.addEventListener('change', (e) => {
   const sel = e.target.closest('[data-switch-select]');
   if (sel) ui.switchChoice.set(sel.dataset.switchSelect, sel.value);
 });
+const logsState = {
+  nodeKey: '',
+  nodeName: '',
+  source: 'runner',
+  lines: 250,
+  lastContent: '',
+};
+
+function updateLogsSourceTabs(sources = null) {
+  if (!els.logsSourceTabs) return;
+  const availMap = new Map(Array.isArray(sources) ? sources.map((s) => [s.id, Boolean(s.available)]) : []);
+  els.logsSourceTabs.querySelectorAll('[data-log-source]').forEach((btn) => {
+    const src = btn.dataset.logSource;
+    const active = src === logsState.source;
+    btn.classList.toggle('chip--active', active);
+    btn.setAttribute('aria-selected', String(active));
+    if (availMap.has(src)) {
+      btn.classList.toggle('chip--muted', !availMap.get(src));
+    }
+  });
+}
+
+async function fetchNodeLogs() {
+  if (!logsState.nodeKey || !els.logsDialog) return;
+  els.logsRefreshBtn.disabled = true;
+  els.logsMeta.textContent = 'Loading...';
+  els.logsContent.textContent = 'Fetching logs from GPU VM...';
+  try {
+    const url = `/api/admin/nodes/${encodeURIComponent(logsState.nodeKey)}/logs?source=${encodeURIComponent(logsState.source)}&lines=${logsState.lines}`;
+    const res = await fetch(url, { cache: 'no-store' });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      logsState.lastContent = '';
+      els.logsMeta.textContent = `Error (${res.status})`;
+      els.logsContent.textContent = data.error || `Failed to load logs (HTTP ${res.status}).`;
+      if (data.sources) updateLogsSourceTabs(data.sources);
+      return;
+    }
+    if (data.sources) updateLogsSourceTabs(data.sources);
+    const metaParts = [];
+    if (data.path) metaParts.push(data.path);
+    if (typeof data.sizeBytes === 'number' && data.sizeBytes > 0) {
+      metaParts.push(`${(data.sizeBytes / 1024).toFixed(1)} KiB`);
+    }
+    if (data.updatedAt) metaParts.push(`Updated ${formatTime(data.updatedAt)}`);
+    if (data.truncated) metaParts.push(`Showing tail (${data.lines} lines max)`);
+    els.logsMeta.textContent = metaParts.join(' · ') || 'Read-only view';
+
+    const content = data.content || '';
+    logsState.lastContent = content;
+    if (!data.exists) {
+      els.logsContent.textContent = `No log file found yet for "${logsState.source}"${data.path ? ` (${data.path})` : ''}.`;
+    } else if (!content.trim()) {
+      els.logsContent.textContent = '(Log file is empty.)';
+    } else {
+      els.logsContent.textContent = content;
+      els.logsContent.scrollTop = els.logsContent.scrollHeight;
+    }
+  } catch (err) {
+    logsState.lastContent = '';
+    els.logsMeta.textContent = 'Request failed';
+    els.logsContent.textContent = err.message || 'Could not reach gateway.';
+  } finally {
+    els.logsRefreshBtn.disabled = false;
+  }
+}
+
+function openNodeLogs(nodeKey, nodeName) {
+  if (!els.logsDialog) return;
+  logsState.nodeKey = nodeKey;
+  logsState.nodeName = nodeName || nodeKey;
+  logsState.source = 'runner';
+  logsState.lines = Number(els.logsLinesSelect?.value) || 250;
+  els.logsTitle.textContent = `Logs · ${logsState.nodeName}`;
+  els.logsSubtitle.textContent = `Read-only logs from ${nodeKey} (over private VPC bridge)`;
+  updateLogsSourceTabs();
+  if (!els.logsDialog.open) els.logsDialog.showModal();
+  fetchNodeLogs();
+}
+
+els.logsCloseBtn?.addEventListener('click', () => {
+  els.logsDialog?.close();
+});
+els.logsSourceTabs?.addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-log-source]');
+  if (!btn) return;
+  logsState.source = btn.dataset.logSource;
+  updateLogsSourceTabs();
+  fetchNodeLogs();
+});
+els.logsLinesSelect?.addEventListener('change', (e) => {
+  logsState.lines = Number(e.target.value) || 250;
+  fetchNodeLogs();
+});
+els.logsRefreshBtn?.addEventListener('click', () => {
+  fetchNodeLogs();
+});
+els.logsCopyBtn?.addEventListener('click', async () => {
+  if (!logsState.lastContent) {
+    showToast('Nothing to copy.', 'warn');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(logsState.lastContent);
+    showToast('Copied logs to clipboard.');
+  } catch {
+    showToast('Could not copy to clipboard.', 'error');
+  }
+});
+
 els.nodesTbody.addEventListener('click', (e) => {
   if (onNodeFilterClick(e)) return;
+  const logsBtn = e.target.closest('[data-node-logs]');
+  if (logsBtn) {
+    openNodeLogs(logsBtn.dataset.nodeLogs, logsBtn.dataset.nodeLogsName || logsBtn.dataset.nodeLogs);
+    return;
+  }
   const syncBtn = e.target.closest('[data-sync-node]');
   if (syncBtn) {
     syncSingleNode(syncBtn.dataset.syncNode, {
