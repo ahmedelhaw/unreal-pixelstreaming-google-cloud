@@ -304,6 +304,27 @@ try {
         $ExtraArgs
     ) | Where-Object { $_ -and $_.Trim() -ne '' }) -join ' '
 
+    # Shipping builds ignore -ExecCmds, -ini: and -MaxFPS, but still load the user Engine.ini, so
+    # console-variable overrides are written there. The game runs as SYSTEM (scheduled task below).
+    # Streamline Reflex takes frame limiting away from the engine by default; hand it back so
+    # t.MaxFPS is enforced by the engine's own sleep when rendering off-screen.
+    try {
+        $projectName = if ($exe.RelPath -like '*\Binaries\Win64\*') {
+            $exe.Directory.Parent.Parent.Name
+        } else {
+            $exe.BaseName -replace '-Win64-(Shipping|Test|DebugGame|Development)$', ''
+        }
+        $fpsCap = 60
+        if ($ExtraArgs -match '(?i)-PixelStreamingWebRTCFps=(\d+)' -and [int]$Matches[1] -gt 0) { $fpsCap = [int]$Matches[1] }
+        $userConfigDir = "$env:windir\System32\config\systemprofile\AppData\Local\$projectName\Saved\Config\Windows"
+        New-Item -ItemType Directory -Force -Path $userConfigDir | Out-Null
+        $engineIni = @('[SystemSettings]', 't.Streamline.Reflex.HandleMaxTickRate=0', "t.MaxFPS=$fpsCap", '') -join "`r`n"
+        [IO.File]::WriteAllText("$userConfigDir\Engine.ini", $engineIni, [Text.Encoding]::ASCII)
+        Write-LaunchLog "Wrote engine overrides (t.MaxFPS=$fpsCap, Reflex frame limiter off) to $userConfigDir\Engine.ini"
+    } catch {
+        Write-LaunchLog "WARNING: could not write Engine.ini overrides: $($_.Exception.Message)"
+    }
+
     Remove-NetFirewallRule -DisplayName 'PixelStreaming Unreal' -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName 'PixelStreaming Unreal' -Direction Inbound -Program $exe.FullName -Action Allow -Profile Any | Out-Null
 
