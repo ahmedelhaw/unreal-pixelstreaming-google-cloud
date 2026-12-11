@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 
 import { ABANDONED_JOB_TIMEOUT_MS, blocksNewLaunch, findActiveLaunch, isJobAbandoned } from './launch-guard.mjs';
+import { createActivityLog } from './activity-log.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORTAL_DIR = path.join(__dirname, 'portal');
@@ -195,6 +196,9 @@ const activeWsSessions = new Map();   // sessionId -> live viewer WebSocket sess
 const recentSessions = [];            // completed viewer streaming sessions (newest first)
 const auditEvents = [];               // security & operational events (newest first)
 let auditSeq = 0;
+// Hourly visitor/player history and a people-activity feed for the admin console. In memory
+// only: it starts empty whenever this gateway instance starts.
+const activityLog = createActivityLog({ startedAt: GATEWAY_STARTED_AT.getTime() });
 
 function getClientIp(req) {
   const xff = String(req.headers['x-forwarded-for'] || '').trim();
@@ -240,7 +244,7 @@ function recordAudit(type, { severity = 'info', email = '', ip = '', message = '
   }
 }
 
-function recordUserActivity(user, req, { isPageVisit = false, isApi = false } = {}) {
+function recordUserActivity(user, req, { isPageVisit = false, isPortalVisit = false, isApi = false } = {}) {
   if (!user || !user.email) return null;
   const now = new Date().toISOString();
   const ip = getClientIp(req);
@@ -276,13 +280,16 @@ function recordUserActivity(user, req, { isPageVisit = false, isApi = false } = 
       lastLobbyPingMs: 0,
       leftLobbyAtMs: 0,
       displayName: '',
+      portalVisited: false,
     };
     authenticatedUsers.set(user.email, rec);
   }
 
   rec.lastSeen = now;
   const reqPath = (req.url || '/').split('?')[0];
-  if (reqPath !== '/api/lobby/leave') {
+  // Being on the admin console is not being in the visitor lobby.
+  const isAdminPath = reqPath === '/admin' || reqPath === '/admin/' || reqPath.startsWith('/api/admin/');
+  if (reqPath !== '/api/lobby/leave' && !isAdminPath) {
     rec.lastLobbyPingMs = Date.now();
     rec.leftLobbyAtMs = 0;
   }
@@ -298,6 +305,16 @@ function recordUserActivity(user, req, { isPageVisit = false, isApi = false } = 
   if (isPageVisit) rec.pageVisits += 1;
   if (isApi) rec.apiRequests += 1;
   rec.lastPath = (req.url || '/').split('?')[0];
+
+  // A person is "new" on their first visit to the portal itself, not when an admin page or
+  // an API call is the first thing seen from them.
+  if (isPortalVisit) {
+    if (!rec.portalVisited) {
+      rec.portalVisited = true;
+      activityLog.recordNewPerson(user.email);
+    }
+    activityLog.recordVisit(user.email);
+  }
 
   if (isNew) {
     recordAudit('auth_first_seen', {
@@ -2484,35 +2501,37 @@ function requireAdmin(req, res, user, { html = false } = {}) {
     res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(
       `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin Sign In · ${PORTAL_TITLE}</title>` +
-      `<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1f2023;color:#e8eaed;font-family:"Roboto Flex",Roboto,system-ui,sans-serif}` +
-      `.box{width:100%;max-width:420px;padding:28px;border-radius:12px;border:1px solid #3c4043;border-top:3px solid #8ab4f8;background:#282a2d;box-sizing:border-box}` +
-      `h1{margin:0 0 8px;font-size:1.25rem;font-weight:500;color:#e8eaed}p{margin:0 0 18px;color:#9aa0a6;font-size:.86rem;line-height:1.5}` +
-      `label{display:block;margin-bottom:6px;font-size:.78rem;color:#9aa0a6}input{width:100%;box-sizing:border-box;padding:10px 12px;margin-bottom:14px;border-radius:8px;border:1px solid #3c4043;background:#1f2023;color:#e8eaed;font-size:.9rem}` +
-      `button{width:100%;height:40px;border:0;border-radius:9999px;background:#8ab4f8;color:#062e6f;font-weight:600;font-size:.88rem;cursor:pointer}` +
-      `.err{display:none;margin-bottom:12px;padding:8px 10px;border-radius:8px;background:rgba(242,139,130,.12);color:#f28b82;font-size:.82rem}` +
-      `.back{display:block;margin-top:14px;text-align:center;color:#9aa0a6;font-size:.82rem;text-decoration:none}</style>` +
-      `</head><body><div class="box"><h1>Admin Console Sign In</h1>` +
-      `<p>Public mode is active. Sign in with an authorized administrator email and access token.</p>` +
-      `<div id="err" class="err"></div>` +
-      `<form id="f"><label for="email">Admin Email</label><input id="email" type="email" required autocomplete="username" placeholder="admin@example.com">` +
-      `<label for="token">Admin Access Token</label><input id="token" type="password" required autocomplete="current-password" placeholder="Enter admin token">` +
-      `<button type="submit">Sign In</button></form>` +
-      `<a class="back" href="/">Return to ${PORTAL_TITLE}</a></div>` +
+      `<style>body{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;box-sizing:border-box;background:#05080d;color:#f2f5f7;font-family:"DM Sans",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:16px}` +
+      `.box{width:100%;max-width:420px;padding:28px;border-radius:26px;border:1px solid rgba(255,255,255,.1);background:#0d131b;box-sizing:border-box}` +
+      `h1{margin:0 0 8px;font-size:1.5rem;font-weight:600;letter-spacing:-.02em;color:#f2f5f7}p{margin:0 0 20px;color:#9aa8b4;font-size:.95rem;line-height:1.5}` +
+      `label{display:block;margin-bottom:6px;font-size:.85rem;color:#9aa8b4}input{width:100%;box-sizing:border-box;height:44px;padding:0 14px;margin-bottom:16px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:rgba(0,0,0,.3);color:#f2f5f7;font:inherit}` +
+      `input:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid #2dd4bf;outline-offset:2px}` +
+      `button{width:100%;height:46px;border:0;border-radius:9999px;background:#2dd4bf;color:#03211d;font:inherit;font-weight:700;cursor:pointer}` +
+      `.err{display:none;margin-bottom:14px;padding:10px 12px;border-radius:10px;background:rgba(248,113,113,.14);color:#fecaca;font-size:.9rem}` +
+      `.back{display:block;margin-top:16px;text-align:center;color:#9aa8b4;font-size:.9rem}</style>` +
+      `</head><body><div class="box"><h1>Admin sign in</h1>` +
+      `<p>Sign in with an administrator email and the admin access token.</p>` +
+      `<div id="err" class="err" role="alert"></div>` +
+      `<form id="f"><label for="email">Admin email</label><input id="email" type="email" required autocomplete="username" placeholder="admin@example.com">` +
+      `<label for="token">Admin access token</label><input id="token" type="password" required autocomplete="current-password">` +
+      `<button type="submit">Sign in</button></form>` +
+      `<a class="back" href="/">Back to ${PORTAL_TITLE}</a></div>` +
       `<script>document.getElementById('f').addEventListener('submit',async(e)=>{e.preventDefault();const err=document.getElementById('err');err.style.display='none';` +
       `const r=await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:document.getElementById('email').value,token:document.getElementById('token').value})});` +
-      `if(r.ok){location.reload();}else{const d=await r.json().catch(()=>({}));err.textContent=d.message||'Invalid credentials.';err.style.display='block';}});</script></body></html>`
+      `if(r.ok){location.reload();}else{const d=await r.json().catch(()=>({}));err.textContent=d.message||'That email or token is not valid.';err.style.display='block';}});</script></body></html>`
     );
   } else if (html) {
     res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
     res.end(
       `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>403 Forbidden</title>` +
-      `<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#1f2023;color:#e8eaed;font-family:"Roboto Flex",Roboto,system-ui,sans-serif}` +
-      `.box{max-width:440px;padding:28px;border-radius:12px;border:1px solid #3c4043;border-top:3px solid #f28b82;background:#282a2d;text-align:center}` +
-      `h1{margin:0 0 8px;font-size:1.25rem;font-weight:500;color:#f28b82}p{margin:0 0 20px;color:#9aa0a6;font-size:.88rem;line-height:1.5}` +
-      `a{display:inline-flex;align-items:center;height:38px;padding:0 20px;border-radius:9999px;background:#8ab4f8;color:#062e6f;text-decoration:none;font-weight:500;font-size:.86rem}</style>` +
-      `</head><body><div class="box"><h1>403 · Admin Access Restricted</h1>` +
-      `<p>This console is restricted to authorized administrators only.</p>` +
-      `<a href="/">Return to ${PORTAL_TITLE}</a></div></body></html>`
+      `<style>body{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;box-sizing:border-box;background:#05080d;color:#f2f5f7;font-family:"DM Sans",system-ui,-apple-system,"Segoe UI",sans-serif;font-size:16px}` +
+      `.box{max-width:440px;padding:28px;border-radius:26px;border:1px solid rgba(255,255,255,.1);background:#0d131b;text-align:center}` +
+      `h1{margin:0 0 8px;font-size:1.5rem;font-weight:600;letter-spacing:-.02em;color:#f2f5f7}p{margin:0 0 22px;color:#9aa8b4;font-size:.95rem;line-height:1.5}` +
+      `a{display:inline-flex;align-items:center;height:46px;padding:0 24px;border-radius:9999px;background:#2dd4bf;color:#03211d;text-decoration:none;font-weight:700}` +
+      `a:focus-visible{outline:2px solid #2dd4bf;outline-offset:2px}</style>` +
+      `</head><body><div class="box"><h1>Admins only</h1>` +
+      `<p>This page is only available to administrators of this portal.</p>` +
+      `<a href="/">Back to ${PORTAL_TITLE}</a></div></body></html>`
     );
   } else {
     res.writeHead(403, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -3147,38 +3166,77 @@ function buildAdminOverview(liveStreamers, user) {
     durationSec: Math.max(0, Math.round((nowMs - s.connectedAt) / 1000)),
     streamerId: s.streamerId,
     nodeKey: s.nodeKey,
+    region: (s.nodeKey && gpuBridgeState.get(s.nodeKey)?.region) || '',
     experienceId: s.experienceId,
     experienceTitle: s.experienceTitle,
   }));
 
   const activeCountByEmail = new Map();
+  const playingNow = new Map(); // email -> their longest-running live session
   for (const s of activeSessionsList) {
     activeCountByEmail.set(s.email, (activeCountByEmail.get(s.email) || 0) + 1);
+    const current = playingNow.get(s.email);
+    if (!current || s.connectedAt < current.connectedAt) playingNow.set(s.email, s);
+  }
+
+  // People whose experience is still starting (cold start, build switch, or waiting to connect).
+  const startingNow = new Map(); // email -> { title, region, since }
+  for (const job of dispatchJobs.values()) {
+    if (job.state !== 'running' || !job.userEmail) continue;
+    startingNow.set(job.userEmail, {
+      title: job.gameTitle || job.gameId || '',
+      region: job.currentRegion || job.requestedRegion || '',
+      since: new Date(job.createdAt).toISOString(),
+    });
+  }
+  for (const s of snapshots) {
+    const r = s.reservation;
+    if (!r || !r.userEmail || startingNow.has(r.userEmail)) continue;
+    const game = GAMES_CATALOG.find((g) => g.id === r.gameId);
+    startingNow.set(r.userEmail, {
+      title: game?.title || r.gameId || '',
+      region: s.region || '',
+      since: new Date(r.createdAt).toISOString(),
+    });
   }
 
   const usersList = Array.from(authenticatedUsers.values())
-    .map((u) => ({
-      email: u.email,
-      iapSubject: u.iapSubject,
-      iapAuthenticated: u.iapAuthenticated,
-      isAdmin: u.isAdmin,
-      firstSeen: u.firstSeen,
-      lastSeen: u.lastSeen,
-      lastIp: u.lastIp,
-      uniqueIps: Array.from(u.ips),
-      browser: u.browser,
-      userAgent: u.userAgent,
-      pageVisits: u.pageVisits,
-      apiRequests: u.apiRequests,
-      dispatchCount: u.dispatchCount,
-      totalSessions: u.totalSessions,
-      totalStreamSeconds: u.totalStreamSeconds,
-      activeStreams: activeCountByEmail.get(u.email) || 0,
-      lastPath: u.lastPath,
-      lastExperienceId: u.lastExperienceId,
-      lastExperienceTitle: u.lastExperienceTitle,
-      lastNodeKey: u.lastNodeKey,
-    }))
+    .map((u) => {
+      const playing = playingNow.get(u.email);
+      const starting = startingNow.get(u.email);
+      const lastPing = u.lastLobbyPingMs || 0;
+      const inLobby =
+        lastPing > 0 && nowMs - lastPing <= LOBBY_PRESENCE_TTL_MS && (u.leftLobbyAtMs || 0) < lastPing;
+      const presence = playing ? 'playing' : starting ? 'starting' : inLobby ? 'online' : 'offline';
+      return {
+        email: u.email,
+        displayName: formatLobbyDisplayName(u.email, u.displayName || ''),
+        isGuest: u.email.startsWith('guest-') && u.email.endsWith('@public'),
+        presence,
+        nowTitle: playing ? playing.experienceTitle || '' : starting ? starting.title : '',
+        nowRegion: playing ? playing.region : starting ? starting.region : '',
+        nowSince: playing ? playing.connectedAt : starting ? starting.since : null,
+        iapSubject: u.iapSubject,
+        iapAuthenticated: u.iapAuthenticated,
+        isAdmin: u.isAdmin,
+        firstSeen: u.firstSeen,
+        lastSeen: u.lastSeen,
+        lastIp: u.lastIp,
+        uniqueIps: Array.from(u.ips),
+        browser: u.browser,
+        userAgent: u.userAgent,
+        pageVisits: u.pageVisits,
+        apiRequests: u.apiRequests,
+        dispatchCount: u.dispatchCount,
+        totalSessions: u.totalSessions,
+        totalStreamSeconds: u.totalStreamSeconds,
+        activeStreams: activeCountByEmail.get(u.email) || 0,
+        lastPath: u.lastPath,
+        lastExperienceId: u.lastExperienceId,
+        lastExperienceTitle: u.lastExperienceTitle,
+        lastNodeKey: u.lastNodeKey,
+      };
+    })
     .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
 
   const reservations = snapshots
@@ -3228,6 +3286,7 @@ function buildAdminOverview(liveStreamers, user) {
     user,
     server: {
       region: SERVER_REGION,
+      publicMode: ALLOW_PUBLIC_ACCESS,
       startedAt: GATEWAY_STARTED_AT.toISOString(),
       uptimeSec: Math.round(process.uptime()),
       nodeVersion: process.version,
@@ -3317,6 +3376,9 @@ function buildAdminOverview(liveStreamers, user) {
     },
     summary: {
       authenticatedUsersCount: usersList.length,
+      onlineNowCount: usersList.filter((u) => u.presence !== 'offline').length,
+      playingNowCount: usersList.filter((u) => u.presence === 'playing').length,
+      startingNowCount: usersList.filter((u) => u.presence === 'starting').length,
       activeStreamsCount: activeSessionsList.length,
       activeReservationsCount: reservations.length,
       totalNodes: snapshots.length,
@@ -3357,7 +3419,10 @@ const server = http.createServer(async (req, res) => {
 
   // Record authenticated user visits & API calls (skip static asset noise)
   if (pathname === '/' || pathname === '/index.html' || pathname === '/admin' || pathname === '/admin/') {
-    recordUserActivity(user, req, { isPageVisit: true });
+    recordUserActivity(user, req, {
+      isPageVisit: true,
+      isPortalVisit: pathname === '/' || pathname === '/index.html',
+    });
   } else if (pathname.startsWith('/api/')) {
     recordUserActivity(user, req, { isApi: true });
   }
@@ -3622,6 +3687,14 @@ const server = http.createServer(async (req, res) => {
       const overview = buildAdminOverview(streamers, user);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(overview));
+      return;
+    }
+
+    // Hourly visitor/player history and the people-activity feed (changes slowly, so the
+    // console polls it less often than the overview).
+    if (pathname === '/api/admin/activity' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(activityLog.serialize()));
       return;
     }
 
@@ -3974,6 +4047,7 @@ server.on('upgrade', (req, socket, head) => {
       };
       activeWsSessions.set(sid, wsSession);
       if (userRec) userRec.totalSessions += 1;
+      activityLog.recordPlayStart(user.email, wsSession.connectedAt);
 
       recordAudit('stream_connect', {
         severity: 'stream',
@@ -4054,6 +4128,11 @@ server.on('upgrade', (req, socket, head) => {
           userRec.totalStreamSeconds += durationSec;
           userRec.lastSeen = new Date(endedAt).toISOString();
         }
+        const sessionRegion = (wsSession.nodeKey && gpuBridgeState.get(wsSession.nodeKey)?.region) || '';
+        activityLog.recordPlayEnd(wsSession.email, wsSession.connectedAt, endedAt, {
+          title: wsSession.experienceTitle || '',
+          region: sessionRegion,
+        });
         recentSessions.unshift({
           id: wsSession.id,
           email: wsSession.email,
@@ -4061,6 +4140,7 @@ server.on('upgrade', (req, socket, head) => {
           browser: wsSession.browser,
           streamerId: wsSession.streamerId,
           nodeKey: wsSession.nodeKey,
+          region: sessionRegion,
           experienceId: wsSession.experienceId,
           experienceTitle: wsSession.experienceTitle,
           connectedAt: new Date(wsSession.connectedAt).toISOString(),

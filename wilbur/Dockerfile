@@ -78,6 +78,7 @@ COPY --from=gateway-deps /gateway/node_modules /app/gateway/node_modules
 COPY package.json /app/gateway/package.json
 COPY gateway.mjs /app/gateway/gateway.mjs
 COPY launch-guard.mjs /app/gateway/launch-guard.mjs
+COPY activity-log.mjs /app/gateway/activity-log.mjs
 COPY portal /app/gateway/portal
 
 RUN mkdir -p /tmp/wilbur-logs && chown -R node:node /app /tmp/wilbur-logs

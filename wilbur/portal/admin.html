@@ -3,51 +3,48 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Admin Console · Stream 3D Worlds</title>
+  <title>Admin · Stream 3D Worlds</title>
   <link rel="icon" href="/favicon.ico" sizes="any" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&amp;family=Roboto+Flex:wght@400;500;600;700&amp;display=swap" />
-  <link rel="stylesheet" href="/portal/admin-base.css" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&amp;family=Sora:wght@500;600;700&amp;display=swap" />
+  <link rel="stylesheet" href="/portal/styles.css" />
   <link rel="stylesheet" href="/portal/admin.css" />
+  <link rel="stylesheet" href="/portal/admin-topology.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-left">
-      <div class="brand" aria-label="Google Cloud and Unreal Engine - Admin Console">
-        <div class="brand-logos">
-          <img src="/portal/assets/google-cloud-logo.svg" alt="Google Cloud" class="brand-logo brand-logo--gcp" />
-          <span class="brand-divider" aria-hidden="true"></span>
-          <img src="/portal/assets/unreal-engine-logo.png" alt="Unreal Engine" class="brand-logo brand-logo--unreal" />
-        </div>
-        <span class="brand-divider brand-divider--title" aria-hidden="true"></span>
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><polygon points="5 3 21 12 5 21"></polygon></svg>
+        </span>
         <h1 id="admin-portal-title" class="brand-title">Stream 3D Worlds</h1>
-        <span class="admin-badge-pill">Admin Console</span>
+        <span class="admin-tag">Admin</span>
       </div>
     </div>
 
     <div class="topbar-right">
-      <label class="auto-refresh-toggle" title="Auto-refresh telemetry every 4 seconds">
+      <div id="live-status" class="status-pill" role="status">
+        <span class="dot"></span>
+        <span id="last-updated">Connecting...</span>
+      </div>
+
+      <label class="live-toggle" title="Refresh automatically every few seconds">
         <input id="auto-refresh-cb" type="checkbox" checked />
-        <span>Live 4s</span>
+        <span>Live</span>
       </label>
 
-      <button id="export-json-btn" class="admin-action-btn" type="button" title="Download full telemetry snapshot as JSON">
-        Export JSON
-      </button>
-
-      <button id="refresh-admin-btn" class="icon-btn" type="button" title="Refresh now" aria-label="Refresh">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+      <button id="refresh-admin-btn" class="icon-btn" type="button" title="Refresh now" aria-label="Refresh now">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <polyline points="23 4 23 10 17 10"></polyline>
           <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
         </svg>
       </button>
 
-      <a href="/" class="admin-action-btn">
-        &larr; Back to Portal
-      </a>
+      <a href="/" class="admin-nav-btn">Back to portal</a>
 
-      <div class="user-badge" title="Signed in Administrator">
+      <div class="user-badge" title="Signed in as administrator">
         <span id="admin-avatar" class="user-avatar">A</span>
         <span id="admin-email" class="user-email">Loading...</span>
       </div>
@@ -55,271 +52,280 @@
   </header>
 
   <main class="container admin-container">
-    <div class="admin-intro">
-      <div>
-        <h2 class="section-title">Operations &amp; Authentication Telemetry</h2>
-        <p id="admin-subtitle" class="section-subtitle">Loading live gateway, IAP user activity, and GPU pool metrics...</p>
-      </div>
-      <div id="last-updated" class="last-updated">Updating...</div>
+    <div class="admin-tabs" role="tablist" aria-label="Admin sections">
+      <button id="tab-people" class="admin-tab" type="button" role="tab" aria-selected="true" aria-controls="panel-people" data-tab="people">
+        People
+      </button>
+      <button id="tab-operations" class="admin-tab" type="button" role="tab" aria-selected="false" aria-controls="panel-operations" data-tab="operations" tabindex="-1">
+        Operations
+        <span id="ops-alert" class="tab-alert hidden"></span>
+      </button>
     </div>
 
-    <!-- KPI Strip -->
-    <section id="kpi-grid" class="kpi-grid" aria-label="Key metrics"></section>
+    <!-- ====================== People ====================== -->
+    <section id="panel-people" class="admin-section" role="tabpanel" aria-labelledby="tab-people">
+      <div id="people-tiles" class="tile-grid" aria-label="Today at a glance"></div>
 
-    <!-- Live Solution Topology & Traffic Flow -->
-    <section id="topology-panel" class="admin-panel topo-panel" aria-label="Live solution topology">
-      <div class="admin-panel-header topo-header">
-        <div>
-          <h3>Live Solution Topology &amp; Traffic Flow</h3>
-          <p id="topology-subtitle">Loading live VPC, Cloud IAP, Cloud Run, Coturn TURN, GPU fleet, and Cloud Storage topology...</p>
-        </div>
-        <div class="topo-header-controls">
-          <div class="topo-legend" aria-label="Traffic flow legend">
-            <span class="topo-legend-item"><span class="topo-swatch topo-swatch--blue"></span>HTTPS / WSS :443</span>
-            <span class="topo-legend-item"><span class="topo-swatch topo-swatch--green"></span>VPC Bridge :8890</span>
-            <span class="topo-legend-item"><span class="topo-swatch topo-swatch--amber"></span>WebRTC / TURN :3478</span>
-            <span class="topo-legend-item"><span class="topo-swatch topo-swatch--gcs"></span>GCS Sync</span>
+      <div class="admin-two-col">
+        <section class="admin-panel" aria-labelledby="now-heading">
+          <div class="admin-panel-header">
+            <div>
+              <h2 id="now-heading">Right now</h2>
+              <p>Who is on the portal at this moment.</p>
+            </div>
+            <span id="now-count" class="count-pill">0 online</span>
           </div>
-          <button id="topology-toggle-btn" class="admin-action-btn admin-action-btn--sm" type="button" aria-expanded="true" aria-controls="topology-body">
-            Collapse
-          </button>
-        </div>
-      </div>
-      <div id="topology-body" class="topo-body">
-        <div id="topology-stage" class="topo-stage">
-          <svg id="topology-svg" class="topo-svg" aria-hidden="true"></svg>
-          <div id="topology-grid" class="topo-grid"></div>
-          <svg id="topology-labels-svg" class="topo-svg topo-svg--labels" aria-hidden="true"></svg>
-        </div>
-        <div id="topology-inspector" class="topo-inspector" aria-live="polite"></div>
-      </div>
-    </section>
+          <ul id="now-list" class="now-list"></ul>
+        </section>
 
-    <!-- Authenticated Users -->
-    <section class="admin-panel">
-      <div class="admin-panel-header">
-        <div>
-          <h3>Authenticated Users (IAP)</h3>
-          <p>Every account that authenticated to the portal or streamed since this gateway instance started.</p>
-        </div>
-        <span id="users-count-pill" class="count-pill">0 users</span>
+        <section class="admin-panel" aria-labelledby="activity-heading">
+          <div class="admin-panel-header">
+            <div>
+              <h2 id="activity-heading">Activity over time</h2>
+              <p id="chart-totals">Loading history...</p>
+            </div>
+            <div id="range-switch" class="seg" role="group" aria-label="Time range">
+              <button type="button" class="seg-btn" data-range="day" aria-pressed="false">24 hours</button>
+              <button type="button" class="seg-btn" data-range="week" aria-pressed="true">7 days</button>
+              <button type="button" class="seg-btn" data-range="month" aria-pressed="false">30 days</button>
+            </div>
+          </div>
+          <div class="chart-wrap">
+            <div class="chart-legend" aria-hidden="true">
+              <span class="legend-item"><span class="legend-swatch legend-swatch--visitors"></span>Visitors</span>
+              <span class="legend-item"><span class="legend-swatch legend-swatch--players"></span>Players</span>
+              <span class="legend-item"><span class="legend-swatch legend-swatch--none"></span>Not recorded</span>
+            </div>
+            <div id="activity-chart" class="chart" role="img" aria-label="Visitors and players over time"></div>
+            <p id="chart-note" class="chart-note"></p>
+            <details class="chart-details">
+              <summary>Show the numbers</summary>
+              <div class="table-wrap">
+                <table class="admin-table admin-table--compact">
+                  <thead>
+                    <tr>
+                      <th scope="col">When</th>
+                      <th scope="col" class="num">Visitors</th>
+                      <th scope="col" class="num">New</th>
+                      <th scope="col" class="num">Players</th>
+                      <th scope="col" class="num">Sessions</th>
+                      <th scope="col" class="num">Play time</th>
+                    </tr>
+                  </thead>
+                  <tbody id="chart-tbody"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+        </section>
       </div>
-      <div class="table-wrap">
-        <table class="admin-table">
-          <thead>
-            <tr>
-              <th>User</th>
-              <th>Status</th>
-              <th>Streams</th>
-              <th>Dispatches</th>
-              <th>Total Time</th>
-              <th>Last Experience &amp; GPU</th>
-              <th>Client IP &amp; Browser</th>
-              <th>First / Last Seen</th>
-            </tr>
-          </thead>
-          <tbody id="users-tbody">
-            <tr><td colspan="8" class="empty-cell">Loading users...</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
 
-    <!-- Active Streaming Sessions & Reservation Leases -->
-    <section class="admin-panel">
-      <div class="admin-panel-header">
-        <div>
-          <h3>Active Streams &amp; 1:1 GPU Reservations</h3>
-          <p>Live WebSocket player connections through Wilbur plus active dispatch reservation leases.</p>
-        </div>
-        <span id="sessions-count-pill" class="count-pill">0 active</span>
-      </div>
-      <div class="table-wrap">
-        <table class="admin-table">
-          <thead>
-            <tr>
-              <th>Type</th>
-              <th>User</th>
-              <th>Experience / Streamer ID</th>
-              <th>GPU Node</th>
-              <th>Duration / TTL</th>
-              <th>Client IP &amp; Browser</th>
-              <th>Action</th>
-            </tr>
-          </thead>
-          <tbody id="sessions-tbody">
-            <tr><td colspan="7" class="empty-cell">No active streams or reservations.</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- Heterogeneous GPU Fleet & Controls -->
-    <section class="admin-panel">
-      <div class="admin-panel-header">
-        <div>
-          <h3>Heterogeneous GPU Pools &amp; Nodes</h3>
-          <p>Live health, VPC bridge links, active builds, GCS sync, and admin override controls per GPU VM.</p>
-        </div>
-        <div class="audit-controls">
-          <button id="sync-all-idle-btn" class="admin-action-btn admin-action-btn--primary" type="button" title="Check GCS for updates on idle GPUs running an experience (skips restart when unchanged; live viewers are not interrupted)">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <polyline points="23 4 23 10 17 10"></polyline>
-              <polyline points="1 20 1 14 7 14"></polyline>
-              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
-            </svg>
-            Sync All Idle GPUs
-          </button>
-          <span id="nodes-count-pill" class="count-pill">0 nodes</span>
-        </div>
-      </div>
-      <div class="table-wrap">
-        <table class="admin-table">
-          <thead>
-            <tr>
-              <th>Node &amp; Pool</th>
-              <th>Machine &amp; GPU</th>
-              <th>State</th>
-              <th>Bridge / UE</th>
-              <th>Running Experience &amp; Streamer ID</th>
-              <th>Viewers</th>
-              <th>Status Message</th>
-              <th>Admin Actions</th>
-            </tr>
-          </thead>
-          <tbody id="nodes-tbody">
-            <tr><td colspan="8" class="empty-cell">Loading GPU nodes...</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- Two-Column: Catalog & System Health -->
-    <div class="admin-two-col">
-      <section class="admin-panel">
+      <section class="admin-panel" aria-labelledby="people-heading">
         <div class="admin-panel-header">
           <div>
-            <h3>Experience Catalog &amp; GCS Sync Mode</h3>
-            <p>Configured GCS sources (<code>rsync</code> folder vs <code>.zip</code>), pool routing, and overflow policy.</p>
+            <h2 id="people-heading">People</h2>
+            <p>Everyone seen since the gateway last restarted. Select a person for details.</p>
+          </div>
+          <span id="people-count" class="count-pill">0 people</span>
+        </div>
+        <div class="panel-toolbar">
+          <div id="people-filters" class="chip-row" role="group" aria-label="Filter people">
+            <button type="button" class="chip active" data-people-filter="all" aria-pressed="true">Everyone</button>
+            <button type="button" class="chip" data-people-filter="online" aria-pressed="false">Online now</button>
+            <button type="button" class="chip" data-people-filter="played" aria-pressed="false">Have played</button>
+            <button type="button" class="chip" data-people-filter="never" aria-pressed="false">Never played</button>
+          </div>
+          <input id="people-search" class="admin-search" type="search" placeholder="Search name, email, IP..." autocomplete="off" aria-label="Search people" />
+        </div>
+        <div class="table-wrap">
+          <table id="people-table" class="admin-table">
+            <thead>
+              <tr>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-people-sort="name">Person <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-people-sort="status">Status <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" class="num" aria-sort="none"><button type="button" class="sort-btn" data-people-sort="visits">Visits <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" class="num" aria-sort="none"><button type="button" class="sort-btn" data-people-sort="sessions">Sessions <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" class="num" aria-sort="none"><button type="button" class="sort-btn" data-people-sort="playTime">Play time <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-people-sort="lastPlayed">Last played <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" aria-sort="descending"><button type="button" class="sort-btn sort-btn--active" data-people-sort="lastSeen">Last seen <span class="sort-indicator" aria-hidden="true">↓</span></button></th>
+                <th scope="col"><span class="visually-hidden">Details</span></th>
+              </tr>
+            </thead>
+            <tbody id="people-tbody">
+              <tr><td colspan="8" class="empty-cell">Loading people...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="admin-panel" aria-labelledby="feed-heading">
+        <div class="admin-panel-header">
+          <div>
+            <h2 id="feed-heading">Recent activity</h2>
+            <p>Visits and finished play sessions, newest first.</p>
+          </div>
+          <div id="feed-filters" class="chip-row" role="group" aria-label="Filter activity">
+            <button type="button" class="chip active" data-feed-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="chip" data-feed-filter="visits" aria-pressed="false">Visits</button>
+            <button type="button" class="chip" data-feed-filter="plays" aria-pressed="false">Play sessions</button>
+          </div>
+        </div>
+        <ul id="feed-list" class="feed-list"></ul>
+      </section>
+    </section>
+
+    <!-- ====================== Operations ====================== -->
+    <section id="panel-operations" class="admin-section" role="tabpanel" aria-labelledby="tab-operations" hidden>
+      <div id="ops-tiles" class="tile-grid" aria-label="System health"></div>
+
+      <section class="admin-panel" aria-labelledby="servers-heading">
+        <div class="admin-panel-header">
+          <div>
+            <h2 id="servers-heading">GPU servers</h2>
+            <p>Servers start when a visitor presses Play and stop by themselves when idle.</p>
+          </div>
+          <div class="panel-actions">
+            <div id="node-filters" class="chip-row" role="group" aria-label="Filter servers"></div>
+            <button id="sync-all-idle-btn" class="admin-action-btn" type="button" title="Check storage for newer builds on idle servers. Visitors who are playing are not interrupted.">
+              Update idle servers
+            </button>
           </div>
         </div>
         <div class="table-wrap">
           <table class="admin-table">
             <thead>
               <tr>
-                <th>Experience</th>
-                <th>GCS Source &amp; Mode</th>
-                <th>Routing</th>
-                <th>Spec</th>
-                <th>Sync</th>
+                <th scope="col">Server</th>
+                <th scope="col">State</th>
+                <th scope="col">Running</th>
+                <th scope="col">Health</th>
+                <th scope="col">Actions</th>
               </tr>
             </thead>
-            <tbody id="catalog-tbody">
-              <tr><td colspan="5" class="empty-cell">Loading catalog...</td></tr>
+            <tbody id="nodes-tbody">
+              <tr><td colspan="5" class="empty-cell">Loading servers...</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <section class="admin-panel">
+      <section class="admin-panel" aria-labelledby="catalog-heading">
         <div class="admin-panel-header">
           <div>
-            <h3>System, Wilbur &amp; IAP Policy</h3>
-            <p>Runtime health, signalling server state, TURN relay, and access allowlists.</p>
+            <h2 id="catalog-heading">Experiences</h2>
+            <p>Where each build comes from and which servers run it.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="admin-table">
+            <thead>
+              <tr>
+                <th scope="col">Experience</th>
+                <th scope="col">Build source</th>
+                <th scope="col">Runs on</th>
+                <th scope="col">Stream</th>
+                <th scope="col">Update</th>
+              </tr>
+            </thead>
+            <tbody id="catalog-tbody">
+              <tr><td colspan="5" class="empty-cell">Loading experiences...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="admin-panel" aria-labelledby="system-heading">
+        <div class="admin-panel-header">
+          <div>
+            <h2 id="system-heading">System and access</h2>
+            <p>Gateway settings and who is allowed in.</p>
           </div>
         </div>
         <div id="system-grid" class="kv-grid"></div>
       </section>
-    </div>
 
-    <!-- Recent Completed Sessions -->
-    <section class="admin-panel">
-      <div class="admin-panel-header">
-        <div>
-          <h3>Recent Completed Streaming Sessions</h3>
-          <p>Most recent disconnected player streams with exact duration.</p>
+      <section id="topology-panel" class="admin-panel topo-panel topo-panel--collapsed" aria-labelledby="topology-heading">
+        <div class="admin-panel-header topo-header">
+          <div>
+            <h2 id="topology-heading">Network diagram</h2>
+            <p id="topology-subtitle">How visitors, the gateway, GPU servers, relays and storage connect, with live traffic paths.</p>
+          </div>
+          <div class="topo-header-controls">
+            <div class="topo-legend" aria-label="Traffic flow legend">
+              <span class="topo-legend-item"><span class="topo-swatch topo-swatch--blue"></span>HTTPS / WSS :443</span>
+              <span class="topo-legend-item"><span class="topo-swatch topo-swatch--green"></span>VPC Bridge :8890</span>
+              <span class="topo-legend-item"><span class="topo-swatch topo-swatch--amber"></span>WebRTC / TURN :3478</span>
+              <span class="topo-legend-item"><span class="topo-swatch topo-swatch--gcs"></span>GCS Sync</span>
+            </div>
+            <button id="topology-toggle-btn" class="admin-action-btn admin-action-btn--sm" type="button" aria-expanded="false" aria-controls="topology-body">
+              Show diagram
+            </button>
+          </div>
         </div>
-        <span id="recent-count-pill" class="count-pill">0 recent</span>
-      </div>
-      <div class="table-wrap">
-        <table class="admin-table">
-          <thead>
-            <tr>
-              <th>User</th>
-              <th>Experience / Streamer ID</th>
-              <th>GPU Node</th>
-              <th>Duration</th>
-              <th>Client IP &amp; Browser</th>
-              <th>Ended</th>
-            </tr>
-          </thead>
-          <tbody id="recent-tbody">
-            <tr><td colspan="6" class="empty-cell">No completed sessions recorded yet.</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+        <div id="topology-body" class="topo-body hidden">
+          <div id="topology-stage" class="topo-stage">
+            <svg id="topology-svg" class="topo-svg" aria-hidden="true"></svg>
+            <div id="topology-grid" class="topo-grid"></div>
+            <svg id="topology-labels-svg" class="topo-svg topo-svg--labels" aria-hidden="true"></svg>
+          </div>
+          <div id="topology-inspector" class="topo-inspector" aria-live="polite"></div>
+        </div>
+      </section>
 
-    <!-- Live Audit Log -->
-    <section class="admin-panel">
-      <div class="admin-panel-header">
-        <div>
-          <h3>Live Security &amp; Activity Audit Log</h3>
-          <p>Authentication events, GPU dispatches, build switches, stream connects/disconnects, and denied requests.</p>
+      <section class="admin-panel" aria-labelledby="audit-heading">
+        <div class="admin-panel-header">
+          <div>
+            <h2 id="audit-heading">Event log</h2>
+            <p>Sign-ins, launches, server changes, admin actions and blocked requests.</p>
+          </div>
+          <div class="panel-actions">
+            <span id="audit-count-pill" class="count-pill">0 events</span>
+            <button id="export-json-btn" class="admin-action-btn admin-action-btn--sm" type="button" title="Download everything shown on this page as a JSON file">Export snapshot</button>
+            <button id="clear-audit-btn" class="admin-action-btn admin-action-btn--sm admin-action-btn--danger" type="button">Clear log</button>
+          </div>
         </div>
-        <div class="audit-controls">
-          <span id="audit-count-pill" class="count-pill">0 events</span>
-          <input id="audit-filter" class="audit-search" type="search" placeholder="Search email, event, IP, details..." autocomplete="off" />
-          <button id="clear-audit-btn" class="admin-action-btn admin-action-btn--danger" type="button">Clear Log</button>
+        <div class="audit-toolbar" aria-label="Event log filters">
+          <div id="audit-severity-chips" class="audit-chip-group" role="group" aria-label="Filter by category"></div>
+          <div class="audit-select-group">
+            <input id="audit-filter" class="admin-search" type="search" placeholder="Search events..." autocomplete="off" aria-label="Search events" />
+            <select id="audit-type-filter" class="audit-select" aria-label="Filter by event type">
+              <option value="all">All events</option>
+            </select>
+            <select id="audit-user-filter" class="audit-select" aria-label="Filter by person">
+              <option value="all">All users</option>
+            </select>
+            <select id="audit-time-filter" class="audit-select" aria-label="Filter by time window">
+              <option value="0">All time</option>
+              <option value="300">Last 5 min</option>
+              <option value="900">Last 15 min</option>
+              <option value="3600">Last 1 hour</option>
+              <option value="86400">Last 24 hours</option>
+            </select>
+            <button id="audit-reset-btn" class="admin-action-btn admin-action-btn--text admin-action-btn--sm hidden" type="button">Reset</button>
+          </div>
         </div>
-      </div>
-      <div class="audit-toolbar" aria-label="Audit log filters">
-        <div id="audit-severity-chips" class="audit-chip-group" role="group" aria-label="Filter by category"></div>
-        <div class="audit-select-group">
-          <select id="audit-type-filter" class="audit-select" aria-label="Filter by event type">
-            <option value="all">All events</option>
-          </select>
-          <select id="audit-user-filter" class="audit-select" aria-label="Filter by user">
-            <option value="all">All users</option>
-          </select>
-          <select id="audit-time-filter" class="audit-select" aria-label="Filter by time window">
-            <option value="0">All time</option>
-            <option value="300">Last 5 min</option>
-            <option value="900">Last 15 min</option>
-            <option value="3600">Last 1 hour</option>
-            <option value="86400">Last 24 hours</option>
-          </select>
-          <button id="audit-reset-btn" class="admin-action-btn admin-action-btn--text admin-action-btn--sm hidden" type="button">Reset</button>
+        <div class="table-wrap audit-table-wrap">
+          <table id="audit-table" class="admin-table admin-table--compact">
+            <thead>
+              <tr>
+                <th scope="col" aria-sort="descending"><button type="button" class="sort-btn sort-btn--active" data-audit-sort="ts">Time <span class="sort-indicator" aria-hidden="true">↓</span></button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-audit-sort="type">Event <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-audit-sort="email">User <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-audit-sort="ip">IP <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+                <th scope="col" aria-sort="none"><button type="button" class="sort-btn" data-audit-sort="message">Details <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
+              </tr>
+            </thead>
+            <tbody id="audit-tbody">
+              <tr><td colspan="5" class="empty-cell">No events recorded yet.</td></tr>
+            </tbody>
+          </table>
         </div>
-      </div>
-      <div class="table-wrap audit-table-wrap">
-        <table id="audit-table" class="admin-table">
-          <thead>
-            <tr>
-              <th aria-sort="descending"><button type="button" class="sort-btn sort-btn--active" data-audit-sort="ts">Time <span class="sort-indicator" aria-hidden="true">↓</span></button></th>
-              <th aria-sort="none"><button type="button" class="sort-btn" data-audit-sort="type">Event <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-              <th aria-sort="none"><button type="button" class="sort-btn" data-audit-sort="email">User <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-              <th aria-sort="none"><button type="button" class="sort-btn" data-audit-sort="ip">IP <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-              <th aria-sort="none"><button type="button" class="sort-btn" data-audit-sort="message">Details <span class="sort-indicator" aria-hidden="true">↕</span></button></th>
-            </tr>
-          </thead>
-          <tbody id="audit-tbody">
-            <tr><td colspan="5" class="empty-cell">No audit events recorded yet.</td></tr>
-          </tbody>
-        </table>
-      </div>
+      </section>
     </section>
   </main>
 
   <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
     <form method="dialog">
-      <div class="confirm-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-          <line x1="12" y1="9" x2="12" y2="13"></line>
-          <line x1="12" y1="17" x2="12.01" y2="17"></line>
-        </svg>
-      </div>
       <h3 id="confirm-title"></h3>
       <p id="confirm-message"></p>
       <div class="confirm-actions">

@@ -80,8 +80,8 @@ gpu_pools = {
 - **Automatic server location:** The page measures latency to every region and plays from the closest one that can run the experience, preferring a GPU that is already running when it is within 50 ms of the closest. A small **Server** menu lets a visitor pin a location instead.
 - **One launch per visitor:** While an experience is starting, a dialog locks the page and the gateway refuses a second launch (`409` with `launchInProgress`), so one visitor cannot start several GPU VMs. Reloading the page re-attaches to the launch, and a launch whose page has stopped polling for 2 minutes is cancelled.
 - **Feedback button:** set `feedback_url = "https://..."` in `terraform.tfvars` to show a **Feedback** link in the footer that opens your form (for example a Google Form) in a new tab. Leave it unset to hide the button.
-- **Look:** the visitor page has its own dark style (`wilbur/portal/styles.css`); the `/admin` console keeps the Google Cloud console style (`admin-base.css` + `admin.css`).
-- **Tests:** `cd wilbur && npm test` runs the unit tests for the library model and the launch guard (Node's built-in test runner, no extra dependencies).
+- **Look:** the visitor page and the `/admin` console share one dark style (`wilbur/portal/styles.css`); `admin.css` adds the console's own components.
+- **Tests:** `cd wilbur && npm test` runs the unit tests for the library model, the launch guard, the activity history and the admin console's calculations (Node's built-in test runner, no extra dependencies).
 
 ---
 
@@ -90,12 +90,13 @@ gpu_pools = {
 Set `admin_emails` in `terraform/terraform.tfvars` (e.g. `admin_emails = ["admin@example.com"]`).
 
 - **Server-enforced access control:** Only authenticated IAP users listed in `admin_emails` see the **Admin** button in the top bar or can access `/admin`, `/portal/admin.*`, or `/api/admin/*`. All other users receive `403 Forbidden` and an `admin_denied` audit log entry.
-- **Live telemetry furnished on `/admin`:**
-  - Authenticated IAP users directory (email, IAP subject ID, role, active streams, total dispatches, total stream time, last experience & GPU, client IP, browser/OS, first/last seen)
-  - Live WebSocket streaming sessions & 1:1 reservation leases (with **Release Lease** action)
-  - Heterogeneous GPU pool & node telemetry (bridge/Unreal health, `nvidia-smi` GPU name, active Streamer ID, heartbeat, and inline **Force Switch** control)
-  - Experience catalog & GCS sync mode matrix (`Folder rsync` vs `Zip Archive`)
-  - System, Wilbur signalling, TURN, and IAP allowlist summary + searchable live Audit Log + JSON snapshot export
+- **People** (the default view) answers "who is using this?":
+  - Who is online right now and what they are doing (playing, starting, browsing).
+  - Today's visitors, play sessions and play time, and a chart of visitors and players over the last 24 hours, 7 days or 30 days.
+  - A searchable, sortable list of everyone seen, with per-person details (sign-in method, first and last seen, visits, play sessions, browser, IP addresses).
+  - A plain-language feed of visits and finished play sessions.
+- **Operations** holds the technical side: GPU servers with **Load**, **Update build** and **Release hold** actions, the experience catalog and build sources, system and access settings, a live network diagram (collapsed by default), and the searchable event log with JSON snapshot export.
+- **History is kept in memory.** The people list, chart and feed start empty whenever the gateway starts, which on Cloud Run means on every deploy or instance restart. The chart marks earlier periods as "Not recorded". Hourly history is kept for 30 days while the instance keeps running.
 
 ---
 

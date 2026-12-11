@@ -1,0 +1,735 @@
+/*
+  Network diagram (Operations section of the admin console).
+  Carried over unchanged from the previous console so its tuned layout stays intact. The colour
+  roles it was written against are mapped onto the portal's dark palette below; the blue, green
+  and amber line colours are the diagram's own legend and are kept.
+*/
+
+.topo-panel {
+  --font-mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+
+  --md-sys-color-background: var(--bg);
+  --md-sys-color-surface-dim: #070b11;
+  --md-sys-color-surface-container-lowest: #070b11;
+  --md-sys-color-surface-container-low: var(--panel);
+  --md-sys-color-surface-container: var(--panel);
+  --md-sys-color-surface-container-high: var(--panel-2);
+  --md-sys-color-outline: rgba(255, 255, 255, 0.22);
+  --md-sys-color-outline-variant: rgba(255, 255, 255, 0.1);
+  --md-sys-color-on-surface: var(--text);
+  --md-sys-color-on-surface-variant: var(--muted);
+  --md-sys-color-on-surface-subtle: var(--text-soft);
+
+  --md-sys-color-primary: #8ab4f8;
+  --md-sys-color-primary-hover: #a8c7fa;
+  --md-sys-color-on-primary: #062e6f;
+  --md-sys-color-secondary-container: rgba(138, 180, 248, 0.16);
+  --md-sys-color-on-secondary-container: #c2e7ff;
+  --md-state-primary-hover: rgba(138, 180, 248, 0.1);
+
+  --md-sys-color-success: #81c995;
+  --md-sys-color-success-bar: #6dd58c;
+  --md-sys-color-success-container: rgba(129, 201, 149, 0.14);
+  --md-sys-color-success-outline: rgba(129, 201, 149, 0.36);
+  --md-sys-color-warning: #fdd663;
+  --md-sys-color-warning-container: rgba(253, 214, 99, 0.14);
+  --md-sys-color-warning-outline: rgba(253, 214, 99, 0.36);
+  --md-sys-color-error: #f28b82;
+  --md-sys-color-error-fill: #b3261e;
+  --md-sys-color-error-fill-hover: #dc362e;
+  --md-sys-color-error-container: rgba(242, 139, 130, 0.14);
+  --md-sys-color-error-outline: rgba(242, 139, 130, 0.42);
+  --md-sys-color-on-error-container: #ffdad6;
+
+  --md-sys-shape-sm: 8px;
+  --md-sys-shape-md: 12px;
+  --md-sys-shape-xl: 28px;
+  --md-sys-shape-full: 9999px;
+}
+
+/* ==========================================================================
+   Live Solution Topology & Traffic Flow (M3 / Google Cloud Console Dark)
+   ========================================================================== */
+
+.topo-header {
+  gap: 12px 18px;
+}
+
+.topo-header-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.topo-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.topo-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 9.66px;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+}
+
+.topo-swatch {
+  width: 14px;
+  height: 3px;
+  border-radius: 2px;
+  display: inline-block;
+}
+
+.topo-swatch--blue { background: var(--md-sys-color-primary); }
+.topo-swatch--green { background: var(--md-sys-color-success); }
+.topo-swatch--amber { background: var(--md-sys-color-warning); }
+.topo-swatch--gcs { background: #a8c7fa; border-top: 1px dashed #a8c7fa; }
+
+.topo-body.hidden {
+  display: none;
+}
+
+.topo-panel.topo-panel--collapsed .topo-header {
+  border-bottom: 0;
+}
+
+.topo-stage {
+  position: relative;
+  overflow: hidden;
+  padding: 32px 24px 32px;
+  background-color: var(--md-sys-color-surface-dim);
+  background-image: radial-gradient(rgba(154, 160, 166, 0.14) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.topo-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+  overflow: visible;
+}
+
+.topo-svg--labels {
+  z-index: 3;
+}
+
+.topo-grid {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(195px, 0.94fr) minmax(240px, 1.12fr) minmax(265px, 1.24fr) minmax(210px, 0.94fr);
+  column-gap: 64px;
+  row-gap: 14px;
+  align-items: start;
+}
+
+.topo-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.topo-col--control {
+  gap: 30px;
+}
+
+.topo-col-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 9.24px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant);
+  padding: 0 2px;
+}
+
+.topo-col-count {
+  color: var(--md-sys-color-on-surface-subtle);
+  font-weight: 500;
+}
+
+.topo-vpc-box {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-radius: var(--md-sys-shape-md);
+  border: 1px dashed rgba(138, 180, 248, 0.36);
+  background: rgba(35, 37, 40, 0.56);
+}
+
+.topo-vpc-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 9.38px;
+  color: var(--md-sys-color-primary);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topo-vpc-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--md-sys-color-primary);
+  flex: none;
+}
+
+/* Topology Node Cards */
+.topo-node {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: 10px 12px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.16s ease, background-color 0.16s ease, opacity 0.16s ease, box-shadow 0.16s ease;
+}
+
+.topo-node::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--md-sys-color-outline-variant);
+}
+
+.topo-node--healthy::before { background: var(--md-sys-color-success-bar); }
+.topo-node--active::before { background: var(--md-sys-color-primary); }
+.topo-node--warn::before { background: var(--md-sys-color-warning); }
+.topo-node--error::before { background: var(--md-sys-color-error); }
+.topo-node--muted::before { background: var(--md-sys-color-outline); }
+
+.topo-node--standby {
+  border-style: dashed;
+  background: rgba(40, 42, 45, 0.72);
+}
+
+.topo-node:hover {
+  border-color: var(--md-sys-color-outline);
+  background: var(--md-sys-color-surface-container-high);
+}
+
+.topo-node:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.topo-node--selected {
+  border-color: var(--md-sys-color-primary) !important;
+  background: var(--md-sys-color-surface-container-high);
+  box-shadow: 0 0 0 1px var(--md-sys-color-primary), 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.topo-node--dimmed {
+  opacity: 0.42;
+}
+
+.topo-node-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.topo-icon-wrap {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--md-sys-color-surface-dim);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  display: grid;
+  place-items: center;
+  padding: 4px;
+}
+
+.topo-icon {
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  display: block;
+}
+
+.topo-icon-svg {
+  width: 20px;
+  height: 20px;
+  color: var(--md-sys-color-primary);
+}
+
+.topo-icon-wrap--standby .topo-icon-svg {
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.topo-icon-wrap--live .topo-icon-svg {
+  color: var(--md-sys-color-success);
+}
+
+.topo-icon-wrap--warn .topo-icon-svg {
+  color: var(--md-sys-color-warning);
+}
+
+.topo-ue-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--md-sys-color-surface-container-lowest);
+  border: 1px solid var(--md-sys-color-success-outline);
+  padding: 2px;
+  display: grid;
+  place-items: center;
+}
+
+.topo-ue-badge img {
+  width: 11px;
+  height: 11px;
+  object-fit: contain;
+  display: block;
+}
+
+.topo-node-head {
+  flex: 1;
+  min-width: 0;
+}
+
+.topo-kicker-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.topo-service-kicker {
+  font-family: var(--font-mono);
+  font-size: 8.4px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.topo-node-title {
+  display: block;
+  margin-top: 3px;
+  font-size: 11.48px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--md-sys-color-on-surface);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.topo-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 8.82px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.topo-badge--good {
+  background: var(--md-sys-color-success-container);
+  color: var(--md-sys-color-success);
+  border: 1px solid var(--md-sys-color-success-outline);
+}
+
+.topo-badge--blue {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  border: 1px solid rgba(138, 180, 248, 0.34);
+}
+
+.topo-badge--warn {
+  background: var(--md-sys-color-warning-container);
+  color: var(--md-sys-color-warning);
+  border: 1px solid var(--md-sys-color-warning-outline);
+}
+
+.topo-badge--error {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-error);
+  border: 1px solid var(--md-sys-color-error-outline);
+}
+
+.topo-badge--muted {
+  background: rgba(154, 160, 166, 0.12);
+  color: var(--md-sys-color-on-surface-variant);
+  border: 1px solid rgba(154, 160, 166, 0.22);
+}
+
+.topo-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.topo-node-meta {
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(60, 64, 67, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.topo-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 10.08px;
+}
+
+.topo-kv-k {
+  flex: none;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 9.52px;
+}
+
+.topo-kv-v {
+  font-family: var(--font-mono);
+  font-size: 9.66px;
+  color: var(--md-sys-color-on-surface-subtle);
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.topo-kv-v--strong {
+  color: var(--md-sys-color-on-surface);
+  font-weight: 500;
+}
+
+.topo-kv-v--good { color: var(--md-sys-color-success); }
+.topo-kv-v--warn { color: var(--md-sys-color-warning); }
+.topo-kv-v--blue { color: var(--md-sys-color-primary); }
+
+.topo-more-pill {
+  text-align: center;
+  padding: 6px 10px;
+  border-radius: var(--md-sys-shape-sm);
+  border: 1px dashed var(--md-sys-color-outline);
+  background: rgba(40, 42, 45, 0.7);
+  font-family: var(--font-mono);
+  font-size: 9.8px;
+  color: var(--md-sys-color-on-surface-subtle);
+}
+
+/* SVG Connector Paths & Edge Labels */
+.topo-edge-path {
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  transition: opacity 0.16s ease, stroke-width 0.16s ease;
+}
+
+.topo-edge-path--blue { stroke: #8ab4f8; }
+.topo-edge-path--green { stroke: #81c995; }
+.topo-edge-path--amber { stroke: #fdd663; }
+.topo-edge-path--gcs { stroke: #a8c7fa; }
+.topo-edge-path--muted { stroke: #5f6368; }
+
+.topo-edge-path--dashed {
+  stroke-dasharray: 5 5;
+  opacity: 0.68;
+}
+
+.topo-edge-path--active {
+  stroke-width: 2.2;
+  stroke-dasharray: 7 5;
+  animation: topo-flow 1.35s linear infinite;
+}
+
+.topo-edge-path--dimmed {
+  opacity: 0.14 !important;
+}
+
+.topo-edge-path--highlight {
+  opacity: 1 !important;
+  stroke-width: 2.6;
+}
+
+.topo-edge-label-group {
+  transition: opacity 0.16s ease;
+}
+
+.topo-edge-label-group--dimmed {
+  opacity: 0.16;
+}
+
+.topo-edge-label-bg {
+  fill: #18191c;
+  stroke: #3c4043;
+  stroke-width: 1;
+}
+
+.topo-edge-label-bg--blue { stroke: rgba(138, 180, 248, 0.45); }
+.topo-edge-label-bg--green { stroke: rgba(129, 201, 149, 0.45); }
+.topo-edge-label-bg--amber { stroke: rgba(253, 214, 99, 0.45); }
+.topo-edge-label-bg--gcs { stroke: rgba(168, 199, 250, 0.45); }
+
+.topo-edge-label-text {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  font-weight: 500;
+  fill: #c4c7c5;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+.topo-edge-label-text--blue { fill: #c2e7ff; }
+.topo-edge-label-text--green { fill: #81c995; }
+.topo-edge-label-text--amber { fill: #fdd663; }
+.topo-edge-label-text--gcs { fill: #a8c7fa; }
+
+@keyframes topo-flow {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topo-edge-path--active {
+    animation: none;
+  }
+}
+
+/* Mobile-only stacked flow chips (hidden on desktop where SVG renders) */
+.topo-mobile-flow {
+  display: none;
+}
+
+/* Inline Node Inspector Bar */
+.topo-inspector {
+  padding: 12px 20px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.topo-inspector-idle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 10.92px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.topo-inspector-summary {
+  font-family: var(--font-mono);
+  font-size: 10.08px;
+  color: var(--md-sys-color-on-surface-subtle);
+}
+
+.topo-inspector-active {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.topo-inspector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.topo-inspector-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.topo-inspector-icon {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  flex: none;
+}
+
+.topo-inspector-title {
+  font-size: 12.32px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+.topo-inspector-sub {
+  font-family: var(--font-mono);
+  font-size: 9.94px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.topo-inspector-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px 16px;
+}
+
+.topo-inspector-item {
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: var(--md-sys-shape-sm);
+  background: var(--md-sys-color-surface-container);
+  border: 1px solid rgba(60, 64, 67, 0.75);
+}
+
+.topo-inspector-item--wide {
+  grid-column: 1 / -1;
+}
+
+.topo-flow-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.topo-flow-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--md-sys-color-surface-dim);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  font-family: var(--font-mono);
+  font-size: 9.8px;
+  color: var(--md-sys-color-on-surface-subtle);
+}
+
+.topo-flow-chip--blue { border-color: rgba(138, 180, 248, 0.4); color: #c2e7ff; }
+.topo-flow-chip--green { border-color: rgba(129, 201, 149, 0.4); color: #81c995; }
+.topo-flow-chip--amber { border-color: rgba(253, 214, 99, 0.4); color: #fdd663; }
+.topo-flow-chip--gcs { border-color: rgba(168, 199, 250, 0.4); color: #a8c7fa; }
+
+.topo-inspector-k {
+  font-size: 9.38px;
+  color: var(--md-sys-color-on-surface-variant);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-family: var(--font-mono);
+}
+
+.topo-inspector-v {
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 10.36px;
+  color: var(--md-sys-color-on-surface);
+  word-break: break-word;
+}
+
+@media (max-width: 1260px) {
+  .topo-grid {
+    grid-template-columns: minmax(175px, 0.92fr) minmax(205px, 1.08fr) minmax(225px, 1.2fr) minmax(185px, 0.92fr);
+    column-gap: 50px;
+  }
+
+  .topo-stage {
+    padding: 30px 18px 30px;
+  }
+
+  .topo-node {
+    padding: 9px 10px 8px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .admin-table th {
+    white-space: normal;
+  }
+}
+
+@media (max-width: 1024px) {
+  .admin-two-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 960px) {
+  .topo-stage {
+    padding: 16px;
+  }
+
+  .topo-svg {
+    display: none;
+  }
+
+  .topo-grid {
+    grid-template-columns: 1fr;
+    column-gap: 0;
+    row-gap: 10px;
+  }
+
+  .topo-col--control {
+    gap: 12px;
+  }
+
+  .topo-mobile-flow {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 4px 10px;
+    font-family: var(--font-mono);
+    font-size: 9.66px;
+    color: var(--md-sys-color-primary);
+  }
+
+  .topo-mobile-flow::before,
+  .topo-mobile-flow::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--md-sys-color-outline-variant);
+  }
+}
