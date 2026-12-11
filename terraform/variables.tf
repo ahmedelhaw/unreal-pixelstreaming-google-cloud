@@ -217,7 +217,7 @@ variable "enable_turn" {
 
 variable "turn_machine_type" {
   type        = string
-  default     = "e2-micro"
+  default     = "e2-small"
   description = "Machine type for the dedicated Coturn STUN/TURN VM."
 }
 

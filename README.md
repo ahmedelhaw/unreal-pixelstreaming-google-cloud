@@ -5,7 +5,7 @@ Self-contained Terraform + Cloud Run + Artifact Registry architecture for Unreal
 | Component | What it runs | Hosting / Size |
 |---|---|---|
 | `<prefix>-wilbur` | Official Epic **Wilbur** (`PixelStreamingInfrastructure` `UE5.8`) + **Stream 3D Worlds** portal + **1:1 multi-pool dispatcher** + **`/admin` console**, protected by **Google Cloud Direct IAP** | **Cloud Run v2** (`1 vCPU / 1 GiB`, always-on single instance, Direct VPC Egress) built into **Artifact Registry** |
-| `<prefix>-turn` | Dedicated **Coturn 4.19.2** STUN/TURN relay with ephemeral HMAC-SHA1 credentials (Secret Manager) for strict corporate firewalls | `e2-micro` Container-Optimized OS (`enable_turn = true`) |
+| `<prefix>-turn` | Dedicated **Coturn 4.19.2** STUN/TURN relay with ephemeral HMAC-SHA1 credentials (Secret Manager) for strict corporate firewalls | `e2-small` Container-Optimized OS (`enable_turn = true`) |
 | `gpu_pools["g4"]` | Windows Server 2025, NVIDIA RTX PRO 6000 vWS driver, VC++ v14 + DirectX, Private-VPC Streamer Bridge, GCS `rsync`/zip launcher | `g4-standard-48` (`1× NVIDIA RTX PRO 6000 96 GB`, Hyperdisk Balanced boot disk) |
 | `gpu_pools["g2"]` | Windows Server 2025, NVIDIA L4 vWS driver, VC++ v14 + DirectX, Private-VPC Streamer Bridge, GCS `rsync`/zip launcher | `g2-standard-8` (`1× NVIDIA L4 24 GB`, `pd-ssd` boot disk) |
 
