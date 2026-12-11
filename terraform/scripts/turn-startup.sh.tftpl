@@ -45,10 +45,16 @@ if [ -z "$TURN_SECRET" ]; then
   exit 1
 fi
 
-# 3. Write hardened coturn configuration (chmod 600, ephemeral HMAC-SHA1 auth).
+# 3. Write hardened coturn configuration (chmod 600, owned by the container's runtime UID).
+#    coturn/coturn 4.x runs as non-root (nobody/65534), so root-owned 0600 files are unreadable
+#    inside the container and cause Coturn to silently fall back to unconfigured defaults.
+docker rm -f coturn 2>/dev/null || true
+docker pull ${coturn_image}
+COTURN_UID=$(docker run --rm --entrypoint id ${coturn_image} -u 2>/dev/null || echo 65534)
+COTURN_GID=$(docker run --rm --entrypoint id ${coturn_image} -g 2>/dev/null || echo 65534)
+
 CONF_DIR=/var/lib/pixelstreaming
 mkdir -p "$CONF_DIR"
-chmod 700 "$CONF_DIR"
 
 umask 077
 cat > "$CONF_DIR/turnserver.conf" <<EOF
@@ -57,7 +63,8 @@ fingerprint
 use-auth-secret
 static-auth-secret=$TURN_SECRET
 realm=${turn_realm}
-listening-ip=0.0.0.0
+listening-ip=$INT_IP
+relay-ip=$INT_IP
 listening-port=3478
 no-tls
 min-port=${relay_min_port}
@@ -81,12 +88,12 @@ user-quota=32
 total-quota=500
 log-file=stdout
 EOF
+chown "$COTURN_UID:$COTURN_GID" "$CONF_DIR" "$CONF_DIR/turnserver.conf"
+chmod 700 "$CONF_DIR"
 chmod 600 "$CONF_DIR/turnserver.conf"
 unset TURN_SECRET SECRET_B64 ACCESS_TOKEN
 
 # 4. Launch Coturn 4.19.x container (legacy DTLS disable flag omitted for 4.19+ compatibility).
-docker rm -f coturn 2>/dev/null || true
-docker pull ${coturn_image}
 docker run -d --name coturn --restart=always --network=host \
   --log-opt max-size=50m --log-opt max-file=3 \
   -v "$CONF_DIR/turnserver.conf:/etc/coturn/turnserver.conf:ro" \
@@ -100,5 +107,10 @@ if [ "$RUNNING" != "true" ]; then
   docker logs --tail 50 coturn >&2 || true
   exit 1
 fi
+if docker logs coturn 2>&1 | grep -q "Cannot find config file"; then
+  echo "FATAL: coturn could not read /etc/coturn/turnserver.conf" >&2
+  docker logs --tail 50 coturn >&2 || true
+  exit 1
+fi
 
-echo "pixelstreaming turn VM: coturn running on $EXT_IP:3478 (relay ${relay_min_port}-${relay_max_port}/udp)"
+echo "pixelstreaming turn VM: coturn running on $EXT_IP:3478 (relay $INT_IP ${relay_min_port}-${relay_max_port}/udp)"
