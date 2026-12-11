@@ -78,11 +78,12 @@ resource "google_compute_instance" "turn" {
 
   metadata = {
     startup-script = templatefile("${path.module}/scripts/turn-startup.sh.tftpl", {
-      coturn_image    = var.coturn_image
-      turn_realm      = local.turn_realm
-      turn_secret_ref = "projects/${var.project_id}/secrets/${google_secret_manager_secret.turn_secret.secret_id}/versions/latest"
-      relay_min_port  = var.turn_relay_min_port
-      relay_max_port  = var.turn_relay_max_port
+      coturn_image        = var.coturn_image
+      turn_realm          = local.turn_realm
+      turn_secret_ref     = "projects/${var.project_id}/secrets/${google_secret_manager_secret.turn_secret.secret_id}/versions/latest"
+      relay_min_port      = var.turn_relay_min_port
+      relay_max_port      = var.turn_relay_max_port
+      allowed_peer_ranges = [for c in local.all_subnet_cidrs : "${cidrhost(c, 0)}-${cidrhost(c, -1)}"]
     })
     google-logging-enabled = "true"
     enable-oslogin         = "TRUE"

@@ -65,8 +65,8 @@ locals {
   effective_webrtc_source_ranges = var.allow_public_access ? ["0.0.0.0/0"] : var.webrtc_source_ranges
   # Lazy-created GPU VMs use ephemeral public IPs (unknown at terraform apply time) and must reach
   # Coturn's public IP for STUN (srflx discovery) and TURN relay (protected by ephemeral HMAC auth).
-  # When webrtc_source_ranges is empty ([]), viewers relay through Coturn from any network.
-  effective_turn_source_ranges = (var.allow_public_access || var.lazy_create_gpu_vms || length(var.webrtc_source_ranges) == 0) ? ["0.0.0.0/0"] : var.webrtc_source_ranges
+  # When webrtc_source_ranges is empty ([]) or GPU VMs have no external IP, viewers relay through Coturn.
+  effective_turn_source_ranges = (var.allow_public_access || var.lazy_create_gpu_vms || var.gpu_no_external_ip || length(var.webrtc_source_ranges) == 0) ? ["0.0.0.0/0"] : var.webrtc_source_ranges
 }
 
 # ---------------------------------------------------------------------------
@@ -124,9 +124,9 @@ resource "google_compute_firewall" "iap_ssh_turn" {
   target_tags   = [local.tag_turn]
 }
 
-# Optional direct RDP to GPU VM from admin_cidrs.
+# Optional direct RDP to GPU VM from admin_cidrs (only when GPU VMs have external IPs).
 resource "google_compute_firewall" "direct_admin_gpu" {
-  count = length(var.admin_cidrs) > 0 ? 1 : 0
+  count = !var.gpu_no_external_ip && length(var.admin_cidrs) > 0 ? 1 : 0
 
   name      = "${var.name_prefix}-allow-direct-rdp-gpu"
   network   = google_compute_network.vpc.name
@@ -204,8 +204,11 @@ resource "google_compute_firewall" "turn_relay" {
   target_tags = [local.tag_turn]
 }
 
-# Direct WebRTC media (UDP) between viewer browsers / Coturn relay and Unreal app on the GPU VM.
+# Direct WebRTC media (UDP) between viewer browsers / Coturn relay and Unreal app on the GPU VM
+# (skipped when gpu_no_external_ip = true because Coturn relays strictly over internal VPC traffic).
 resource "google_compute_firewall" "webrtc_gpu" {
+  count = var.gpu_no_external_ip ? 0 : 1
+
   name      = "${var.name_prefix}-allow-webrtc-gpu"
   network   = google_compute_network.vpc.name
   direction = "INGRESS"

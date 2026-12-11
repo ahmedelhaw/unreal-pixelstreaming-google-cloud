@@ -141,6 +141,24 @@ function Get-HttpFile([string]$url, [string]$dest) {
     }
 }
 
+function Get-PrerequisiteFile([string]$gcsFilename, [string]$fallbackUrl, [string]$dest) {
+    if ($script:AllowedBucket) {
+        $gcsUri = "gs://$($script:AllowedBucket)/prerequisites/$gcsFilename"
+        $gcloudCmd = Get-Command 'gcloud.cmd' -ErrorAction SilentlyContinue
+        if (-not $gcloudCmd) { $gcloudCmd = Get-Command 'gcloud' -ErrorAction SilentlyContinue }
+        if ($gcloudCmd) {
+            Log "Fetching prerequisite from GCS (Private Google Access): $gcsUri"
+            & $gcloudCmd.Source storage cp $gcsUri $dest 2>&1 | ForEach-Object { Write-Output $_ }
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $dest) -and ((Get-Item $dest).Length -gt 0)) {
+                return
+            }
+            Log "Prerequisite not found in GCS ($gcsUri, exit $LASTEXITCODE); falling back to HTTP."
+            Remove-Item $dest -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-HttpFile $fallbackUrl $dest
+}
+
 function Invoke-Installer([string]$path, [string[]]$arguments, [int[]]$okCodes = @(0, 1638, 3010)) {
     Log "Running: $path $($arguments -join ' ')"
     $p = Start-Process -FilePath $path -ArgumentList $arguments -Wait -PassThru -NoNewWindow
@@ -157,6 +175,7 @@ function Register-BackgroundTask([string]$name, [string]$exe, [string]$arguments
     Register-ScheduledTask -TaskName $name -Action $action -Settings $settings -Principal $principal -Force | Out-Null
 }
 
+$script:AllowedBucket = Get-Setting $BuildsBucket 'ps-builds-bucket' ''
 Set-GuestAttr 'status' 'bootstrap-running'
 
 # ===========================================================================
@@ -243,7 +262,7 @@ if (Test-NvidiaDriver) {
         $installerUrl = Get-Setting $GpuDriverInstallerUrl 'ps-gpu-driver-installer-url' $defaultDriverUrl
         $installer = "$Dl\install_gpu_driver.ps1"
         try {
-            Get-HttpFile $installerUrl $installer
+            Get-PrerequisiteFile 'install_gpu_driver.ps1' $installerUrl $installer
             Set-GuestAttr 'status' 'installing-gpu-driver'
             Log 'Running Google NVIDIA GPU driver installer (several minutes)'
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installer 2>&1 | ForEach-Object { Write-Output $_ }
@@ -269,7 +288,7 @@ foreach ($arch in @('x64', 'x86')) {
     if (Get-Marker $marker) { Log "vc_redist $arch already installed"; continue }
     $exe = "$Dl\vc_redist.$arch.exe"
     try {
-        Get-HttpFile "https://aka.ms/vc14/vc_redist.$arch.exe" $exe
+        Get-PrerequisiteFile "vc_redist.$arch.exe" "https://aka.ms/vc14/vc_redist.$arch.exe" $exe
         $code = Invoke-Installer $exe @('/install', '/quiet', '/norestart')
         Set-Marker $marker "exit $code"
         Log "vc_redist $arch installed (exit $code)"
@@ -290,7 +309,7 @@ if (Get-Marker 'directx') {
     $dxExe = "$Dl\directx_Jun2010_redist.exe"
     $dxDir = "$Dl\directx"
     try {
-        Get-HttpFile 'https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe' $dxExe
+        Get-PrerequisiteFile 'directx_Jun2010_redist.exe' 'https://download.microsoft.com/download/8/4/A/84A35BF1-DAFE-4AE8-82AF-AD2AE20B6B14/directx_Jun2010_redist.exe' $dxExe
         New-Item -ItemType Directory -Force -Path $dxDir | Out-Null
         Invoke-Installer $dxExe @('/Q', "/T:$dxDir") @(0) | Out-Null
         Invoke-Installer "$dxDir\DXSETUP.exe" @('/silent') @(0) | Out-Null
@@ -308,7 +327,7 @@ if (Get-Marker 'directx') {
 # ===========================================================================
 Log 'Step 4: Installing GCS game launcher & private-VPC streamer bridge'
 
-$allowedBucket        = Get-Setting $BuildsBucket 'ps-builds-bucket' ''
+$allowedBucket        = $script:AllowedBucket
 $vpcCidrVal           = Get-Setting $VpcCidr 'ps-vpc-cidr' '10.60.0.0/24'
 $nodeKey              = Get-Meta 'ps-node-key' ''
 $poolName             = Get-Meta 'ps-pool-name' ''

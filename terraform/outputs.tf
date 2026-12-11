@@ -24,8 +24,8 @@ output "turn_server" {
 }
 
 output "gpu_public_ip" {
-  value       = local.primary_gpu_node_key != null && contains(keys(google_compute_address.gpu_pool_public), local.primary_gpu_node_key) ? google_compute_address.gpu_pool_public[local.primary_gpu_node_key].address : "on-demand (ephemeral)"
-  description = "Static public IP of the primary Windows GPU VM (or ephemeral when lazy_create_gpu_vms = true)."
+  value       = var.gpu_no_external_ip ? "private-only (no external IP)" : (local.primary_gpu_node_key != null && contains(keys(google_compute_address.gpu_pool_public), local.primary_gpu_node_key) ? google_compute_address.gpu_pool_public[local.primary_gpu_node_key].address : "on-demand (ephemeral)")
+  description = "Static public IP of the primary Windows GPU VM (or private-only / ephemeral when lazy-created)."
 }
 
 output "gpu_internal_ip" {
@@ -54,7 +54,7 @@ output "gpu_pools" {
           region       = n.region
           zone         = n.zone
           machine_type = n.machine_type
-          public_ip    = contains(keys(google_compute_address.gpu_pool_public), k) ? google_compute_address.gpu_pool_public[k].address : "ephemeral"
+          public_ip    = var.gpu_no_external_ip ? "none (private-only)" : (contains(keys(google_compute_address.gpu_pool_public), k) ? google_compute_address.gpu_pool_public[k].address : "ephemeral")
           internal_ip  = contains(keys(google_compute_address.gpu_pool_internal), k) ? google_compute_address.gpu_pool_internal[k].address : "dynamic"
           default_game = n.default_game.id
           rdp_via_iap  = "gcloud compute start-iap-tunnel ${local.gpu_node_names[k].vm} 3389 --local-host-port=localhost:13389 --zone ${n.zone} --project ${var.project_id}"
@@ -69,10 +69,10 @@ output "gpu_pools" {
 output "rdp_access" {
   description = "Direct RDP troubleshooting credentials for the Windows GPU VMs (port 3389 allowed from admin_cidrs and IAP)."
   value = {
-    host         = local.primary_gpu_node_key != null && contains(keys(google_compute_address.gpu_pool_public), local.primary_gpu_node_key) ? "${google_compute_address.gpu_pool_public[local.primary_gpu_node_key].address}:3389" : "use IAP tunnel or VM ephemeral IP"
+    host         = var.gpu_no_external_ip ? "use IAP tunnel (private-only GPU VMs)" : (local.primary_gpu_node_key != null && contains(keys(google_compute_address.gpu_pool_public), local.primary_gpu_node_key) ? "${google_compute_address.gpu_pool_public[local.primary_gpu_node_key].address}:3389" : "use IAP tunnel or VM ephemeral IP")
     username     = var.windows_admin_username
     password     = nonsensitive(random_password.windows_admin.result)
-    allowed_from = length(var.admin_cidrs) > 0 ? join(", ", var.admin_cidrs) : "IAP tunnel only (add your IP to admin_cidrs for direct RDP)"
+    allowed_from = !var.gpu_no_external_ip && length(var.admin_cidrs) > 0 ? join(", ", var.admin_cidrs) : "IAP tunnel only"
   }
 }
 

@@ -404,6 +404,10 @@ resource "google_cloud_run_v2_service" "wilbur" {
         value = var.gpu_enable_secure_boot ? "true" : "false"
       }
       env {
+        name  = "GPU_NO_EXTERNAL_IP"
+        value = var.gpu_no_external_ip ? "true" : "false"
+      }
+      env {
         name  = "UNREAL_BUILDS_BUCKET"
         value = var.unreal_builds_bucket
       }
@@ -541,6 +545,10 @@ resource "google_cloud_run_v2_service" "wilbur" {
     precondition {
       condition     = startswith(var.zone, "${var.region}-")
       error_message = "var.zone (${var.zone}) must reside within var.region (${var.region})."
+    }
+    precondition {
+      condition     = !var.gpu_no_external_ip || var.enable_turn
+      error_message = "gpu_no_external_ip = true requires enable_turn = true so Coturn can relay WebRTC media to private GPU VMs."
     }
   }
 

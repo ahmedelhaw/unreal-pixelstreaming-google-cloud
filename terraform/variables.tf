@@ -354,6 +354,12 @@ variable "gpu_enable_secure_boot" {
   description = "Enable Shielded VM Secure Boot on Windows GPU VMs (required when org policy constraints/compute.requireShieldedVm is enforced; Windows NVIDIA vWS drivers are WHQL-signed)."
 }
 
+variable "gpu_no_external_ip" {
+  type        = bool
+  default     = true
+  description = "Provision GPU VMs with internal VPC IPs only (no external NAT IP, no public GPU firewall rules). Requires enable_turn = true and bootstrap prerequisites mirrored in gs://<unreal_builds_bucket>/prerequisites/."
+}
+
 variable "gpu_pools" {
   type = map(object({
     display_name   = optional(string, "")

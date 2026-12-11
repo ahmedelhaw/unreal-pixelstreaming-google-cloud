@@ -81,6 +81,7 @@ const GPU_ADMIN_PASSWORD_SECRET = (process.env.GPU_ADMIN_PASSWORD_SECRET || '').
 const GPU_BRIDGE_SECRET = (process.env.GPU_BRIDGE_SECRET || '').trim();
 const GPU_VPC_CIDRS = (process.env.GPU_VPC_CIDRS || '').trim();
 const GPU_ENABLE_SECURE_BOOT = (process.env.GPU_ENABLE_SECURE_BOOT || 'true').toLowerCase() !== 'false';
+const GPU_NO_EXTERNAL_IP = (process.env.GPU_NO_EXTERNAL_IP || 'false').toLowerCase() === 'true';
 
 const ENFORCE_IAP_HEADER = (process.env.ENFORCE_IAP_HEADER || 'false').toLowerCase() === 'true';
 const IS_CLOUD_RUN = Boolean((process.env.K_SERVICE || '').trim());
@@ -735,9 +736,31 @@ function startGpuBridgeLoop(target) {
         }
       });
       wilburWs.on('message', (data, isBinary) => {
-        if (gpuWs.readyState === WebSocket.OPEN) {
-          gpuWs.send(data, { binary: isBinary });
+        if (gpuWs.readyState !== WebSocket.OPEN) return;
+        // When GPU VMs have no external IP and no Cloud NAT, rewrite TURN_HOST -> TURN_INTERNAL_IP
+        // in Wilbur's config message so Unreal reaches Coturn directly over the private VPC.
+        if (!isBinary && GPU_NO_EXTERNAL_IP && TURN_HOST && TURN_INTERNAL_IP) {
+          const raw = typeof data === 'string' ? data : data.toString('utf8');
+          if (raw.includes(TURN_HOST)) {
+            try {
+              const msg = JSON.parse(raw);
+              if (msg?.type === 'config' && Array.isArray(msg?.peerConnectionOptions?.iceServers)) {
+                for (const srv of msg.peerConnectionOptions.iceServers) {
+                  if (Array.isArray(srv.urls)) {
+                    srv.urls = srv.urls.map((u) => String(u).replaceAll(TURN_HOST, TURN_INTERNAL_IP));
+                  } else if (typeof srv.urls === 'string') {
+                    srv.urls = srv.urls.replaceAll(TURN_HOST, TURN_INTERNAL_IP);
+                  }
+                }
+                gpuWs.send(JSON.stringify(msg), { binary: false });
+                return;
+              }
+            } catch {
+              // Forward unmodified if payload isn't JSON
+            }
+          }
         }
+        gpuWs.send(data, { binary: isBinary });
       });
       wilburWs.on('close', () => cleanup(true));
       wilburWs.on('error', (err) => {
@@ -1272,12 +1295,16 @@ async function gceInsertInstance(node, game, { spot = true } = {}) {
       {
         subnetwork: node.subnetwork,
         nicType: 'GVNIC',
-        accessConfigs: [
-          {
-            name: 'External NAT',
-            type: 'ONE_TO_ONE_NAT',
-          },
-        ],
+        ...(GPU_NO_EXTERNAL_IP
+          ? {}
+          : {
+              accessConfigs: [
+                {
+                  name: 'External NAT',
+                  type: 'ONE_TO_ONE_NAT',
+                },
+              ],
+            }),
       },
     ],
     scheduling: spot

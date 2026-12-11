@@ -108,7 +108,7 @@ locals {
 }
 
 resource "google_compute_address" "gpu_pool_public" {
-  for_each = local.precreated_gpu_nodes
+  for_each = var.gpu_no_external_ip ? {} : local.precreated_gpu_nodes
 
   name   = local.gpu_node_names[each.key].public_ip
   region = each.value.region
@@ -243,8 +243,11 @@ resource "google_compute_instance" "gpu_pool" {
     network_ip = google_compute_address.gpu_pool_internal[each.key].address
     nic_type   = "GVNIC" # required by G4 and supported by G2
 
-    access_config {
-      nat_ip = google_compute_address.gpu_pool_public[each.key].address
+    dynamic "access_config" {
+      for_each = var.gpu_no_external_ip ? [] : [1]
+      content {
+        nat_ip = google_compute_address.gpu_pool_public[each.key].address
+      }
     }
   }
 

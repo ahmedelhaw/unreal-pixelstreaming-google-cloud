@@ -25,9 +25,12 @@ portal_title = "Stream 3D Worlds"
 # feedback_url = "https://forms.gle/your-form-id"
 
 # Direct RDP/SSH restriction (replace with your public IP/CIDR or leave [] for IAP TCP tunneling only).
-# Leave webrtc_source_ranges = [] with enable_turn = true to restrict GPU WebRTC UDP dynamically to Coturn only.
+# With gpu_no_external_ip = true, GPU VMs use internal private IPs only (no external IP, no Cloud NAT;
+# bootstrap prerequisites are served from gs://<unreal_builds_bucket>/prerequisites/ via Private Google Access).
 admin_cidrs          = ["203.0.113.10/32"]
 webrtc_source_ranges = []
+gpu_no_external_ip   = true
+turn_machine_type    = "e2-standard-2"
 
 # Unreal Engine builds hosted in Google Cloud Storage.
 # Each experience's `gcs_object` auto-detects folder prefixes (synced via `gcloud storage rsync`)
