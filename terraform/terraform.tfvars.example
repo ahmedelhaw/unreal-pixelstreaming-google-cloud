@@ -24,9 +24,10 @@ portal_title = "Stream 3D Worlds"
 # Optional: show a Feedback link in the portal's footer that opens this form in a new tab.
 # feedback_url = "https://forms.gle/your-form-id"
 
-# Direct RDP/SSH + WebRTC media restriction (replace with your public IP/CIDR or expand as needed for viewers).
+# Direct RDP/SSH restriction (replace with your public IP/CIDR or leave [] for IAP TCP tunneling only).
+# Leave webrtc_source_ranges = [] with enable_turn = true to restrict GPU WebRTC UDP dynamically to Coturn only.
 admin_cidrs          = ["203.0.113.10/32"]
-webrtc_source_ranges = ["203.0.113.10/32"]
+webrtc_source_ranges = []
 
 # Unreal Engine builds hosted in Google Cloud Storage.
 # Each experience's `gcs_object` auto-detects folder prefixes (synced via `gcloud storage rsync`)

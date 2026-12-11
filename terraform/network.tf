@@ -65,7 +65,8 @@ locals {
   effective_webrtc_source_ranges = var.allow_public_access ? ["0.0.0.0/0"] : var.webrtc_source_ranges
   # Lazy-created GPU VMs use ephemeral public IPs (unknown at terraform apply time) and must reach
   # Coturn's public IP for STUN (srflx discovery) and TURN relay (protected by ephemeral HMAC auth).
-  effective_turn_source_ranges = (var.allow_public_access || var.lazy_create_gpu_vms) ? ["0.0.0.0/0"] : var.webrtc_source_ranges
+  # When webrtc_source_ranges is empty ([]), viewers relay through Coturn from any network.
+  effective_turn_source_ranges = (var.allow_public_access || var.lazy_create_gpu_vms || length(var.webrtc_source_ranges) == 0) ? ["0.0.0.0/0"] : var.webrtc_source_ranges
 }
 
 # ---------------------------------------------------------------------------
@@ -219,4 +220,11 @@ resource "google_compute_firewall" "webrtc_gpu" {
     var.enable_turn ? ["${google_compute_address.turn_public[0].address}/32"] : [],
   ))
   target_tags = [local.tag_gpu]
+
+  lifecycle {
+    precondition {
+      condition     = length(local.effective_webrtc_source_ranges) > 0 || var.enable_turn
+      error_message = "Specify at least one CIDR in webrtc_source_ranges or set enable_turn = true so GPU VMs have a valid WebRTC media path."
+    }
+  }
 }

@@ -89,15 +89,16 @@ variable "admin_cidrs" {
 
 variable "webrtc_source_ranges" {
   type        = list(string)
-  default     = ["0.0.0.0/0"]
+  default     = []
   description = <<-D
-    CIDRs allowed to exchange WebRTC UDP media with the GPU VM (1024-65535/udp) and reach the
-    Coturn STUN/TURN server (3478 + relay ports). Restrict to office/VPN ranges for locked-down demos.
+    Optional additional CIDRs allowed to exchange direct WebRTC UDP media with the GPU VM (1024-65535/udp).
+    Leave empty ([]) with enable_turn = true to dynamically restrict GPU WebRTC ingress strictly to the
+    Coturn STUN/TURN VM static IP (no 0.0.0.0/0 on GPU VMs).
   D
 
   validation {
-    condition     = length(var.webrtc_source_ranges) > 0 && alltrue([for c in var.webrtc_source_ranges : can(cidrhost(c, 0))])
-    error_message = "webrtc_source_ranges must contain at least one valid IPv4 CIDR."
+    condition     = alltrue([for c in var.webrtc_source_ranges : can(cidrhost(c, 0))])
+    error_message = "Every entry in webrtc_source_ranges must be a valid IPv4 CIDR."
   }
 }
 
