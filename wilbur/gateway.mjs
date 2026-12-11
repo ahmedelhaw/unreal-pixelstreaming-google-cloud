@@ -460,6 +460,35 @@ function resolveTurnForRegion(region) {
   return PRIMARY_TURN_ENDPOINT;
 }
 
+function buildRegionStunEndpoints(regions = []) {
+  const endpoints = {};
+  for (const [region, ep] of TURN_ENDPOINTS_BY_REGION.entries()) {
+    if (ep?.publicIp) {
+      endpoints[region] = `stun:${ep.publicIp}:${ep.port || 3478}`;
+    }
+  }
+  // Map sibling regions in the same macro-region (e.g. europe-north1 -> europe-west4)
+  // to their shared regional Coturn relay so macro-region TURN topologies measure real UDP RTT.
+  for (const rawRegion of regions) {
+    const region = String(rawRegion || '').trim();
+    if (!region || endpoints[region]) continue;
+    const macro = region.split('-')[0];
+    if (!macro) continue;
+    const resolved = resolveTurnForRegion(region);
+    if (resolved?.publicIp && String(resolved.region || '').split('-')[0] === macro) {
+      endpoints[region] = `stun:${resolved.publicIp}:${resolved.port || 3478}`;
+      continue;
+    }
+    for (const ep of TURN_ENDPOINTS_BY_REGION.values()) {
+      if (ep?.publicIp && String(ep.region || '').split('-')[0] === macro) {
+        endpoints[region] = `stun:${ep.publicIp}:${ep.port || 3478}`;
+        break;
+      }
+    }
+  }
+  return endpoints;
+}
+
 function rewriteConfigTurnHost(data, isBinary, targetHost) {
   if (isBinary || !TURN_HOST || !targetHost || targetHost === TURN_HOST) return null;
   const raw = typeof data === 'string' ? data : data.toString('utf8');
@@ -3285,6 +3314,7 @@ function buildGamesPayload(liveStreamers, user) {
     feedbackUrl: FEEDBACK_URL,
     serverRegion: SERVER_REGION,
     activeRegions,
+    regionStunEndpoints: buildRegionStunEndpoints(activeRegions),
     dispatchMode: 'exclusive-1to1',
     onDemandMode: ON_DEMAND_GPU_MODE,
     user,

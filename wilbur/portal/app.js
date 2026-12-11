@@ -7,58 +7,17 @@ import {
   launchStepIndex,
   pickVariant,
   pingOf,
+  probeRegionLatency,
   rankRegions,
 } from './library-model.js';
 
 const REGIONS = [
-  {
-    id: 'us-west4',
-    area: 'US West',
-    name: 'Las Vegas',
-    gcpRegion: 'us-west4',
-    pingUrl: 'https://storage.us-west4.rep.googleapis.com/',
-    sameOrigin: false,
-  },
-  {
-    id: 'us-east4',
-    area: 'US East',
-    name: 'Virginia',
-    gcpRegion: 'us-east4',
-    pingUrl: 'https://storage.us-east4.rep.googleapis.com/',
-    sameOrigin: false,
-  },
-  {
-    id: 'europe-west4',
-    area: 'EU West',
-    name: 'Netherlands',
-    gcpRegion: 'europe-west4',
-    pingUrl: 'https://storage.europe-west4.rep.googleapis.com/',
-    sameOrigin: false,
-  },
-  {
-    id: 'europe-north1',
-    area: 'EU North',
-    name: 'Finland',
-    gcpRegion: 'europe-north1',
-    pingUrl: 'https://storage.europe-north1.rep.googleapis.com/',
-    sameOrigin: false,
-  },
-  {
-    id: 'asia-south1',
-    area: 'APAC',
-    name: 'Mumbai',
-    gcpRegion: 'asia-south1',
-    pingUrl: '/api/ping',
-    sameOrigin: true,
-  },
-  {
-    id: 'asia-northeast1',
-    area: 'APAC',
-    name: 'Tokyo',
-    gcpRegion: 'asia-northeast1',
-    pingUrl: 'https://storage.asia-northeast1.rep.googleapis.com/',
-    sameOrigin: false,
-  },
+  { id: 'us-west4', area: 'US West', name: 'Las Vegas', gcpRegion: 'us-west4' },
+  { id: 'us-east4', area: 'US East', name: 'Virginia', gcpRegion: 'us-east4' },
+  { id: 'europe-west4', area: 'EU West', name: 'Netherlands', gcpRegion: 'europe-west4' },
+  { id: 'europe-north1', area: 'EU North', name: 'Finland', gcpRegion: 'europe-north1' },
+  { id: 'asia-south1', area: 'APAC', name: 'Mumbai', gcpRegion: 'asia-south1' },
+  { id: 'asia-northeast1', area: 'APAC', name: 'Tokyo', gcpRegion: 'asia-northeast1' },
 ];
 
 const REGION_STORAGE_KEY = 'ps_server_region';
@@ -84,8 +43,10 @@ const state = {
   onDemandMode: false,
   isAdmin: false,
   pinnedRegion: loadPinnedRegion(), // '' = automatic (closest available server)
+  regionStunEndpoints: {},
   regionPings: {},
   pingInProgress: false,
+  initialPingDone: false,
   filter: 'all',
   search: '',
   hoveringMouse: true,
@@ -701,17 +662,14 @@ function renderRegionControl() {
   if (isRegionMenuOpen()) renderRegionMenu();
 }
 
-async function pingSingleRegion(region) {
-  const mode = region.sameOrigin ? 'same-origin' : 'no-cors';
-  const makeUrl = () => {
-    const sep = region.pingUrl.includes('?') ? '&' : '?';
-    return `${region.pingUrl}${sep}_ping=${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-  };
+async function pingSameOriginGateway() {
+  const makeUrl = () =>
+    `/api/ping?_ping=${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   try {
     await fetch(makeUrl(), {
       method: 'GET',
-      mode,
+      mode: 'same-origin',
       cache: 'no-store',
       signal: AbortSignal.timeout(3500),
     });
@@ -725,7 +683,7 @@ async function pingSingleRegion(region) {
     try {
       await fetch(makeUrl(), {
         method: 'GET',
-        mode,
+        mode: 'same-origin',
         cache: 'no-store',
         signal: AbortSignal.timeout(3500),
       });
@@ -745,11 +703,36 @@ async function runRegionPingTests() {
   state.pingInProgress = true;
   renderRegionControl();
 
+  const servedIds = [...getServedRegionIds()];
+  const targetRegionIds = servedIds.length > 0 ? servedIds : [state.serverRegion];
+  // Deduplicate probes when sibling regions share a macro-region Coturn relay.
+  const inflightByStun = new Map();
+
   await Promise.all(
-    REGIONS.map(async (region) => {
-      const ms = await pingSingleRegion(region);
+    targetRegionIds.map(async (regionId) => {
+      const stunUrl = state.regionStunEndpoints[regionId] || '';
+      let ms = null;
+      if (stunUrl) {
+        if (!inflightByStun.has(stunUrl)) {
+          inflightByStun.set(
+            stunUrl,
+            probeRegionLatency({
+              stunUrl,
+              isServerRegion: false,
+            })
+          );
+        }
+        ms = await inflightByStun.get(stunUrl);
+      }
+      if (ms === null && regionId === state.serverRegion) {
+        ms = await probeRegionLatency({
+          stunUrl: '',
+          isServerRegion: true,
+          pingSameOrigin: pingSameOriginGateway,
+        });
+      }
       if (typeof ms === 'number') {
-        state.regionPings[region.id] = ms;
+        state.regionPings[regionId] = ms;
         renderLibrary();
       }
     })
@@ -1615,12 +1598,19 @@ async function fetchExperiences() {
     state.pools = data.pools || [];
     state.nodes = data.nodes || [];
     state.summary = data.summary || {};
+    if (data.regionStunEndpoints && typeof data.regionStunEndpoints === 'object') {
+      state.regionStunEndpoints = data.regionStunEndpoints;
+    }
     state.loaded = true;
 
     renderStatusHeader(data);
     renderLobby(data.lobby);
     renderLibrary();
     syncLaunchWithServer(data.activeLaunch || null);
+    if (!state.initialPingDone) {
+      state.initialPingDone = true;
+      runRegionPingTests();
+    }
   } catch (err) {
     els.gpuPill.className = 'status-pill status-pill--muted';
     els.gpuPillText.textContent = 'Connection problem';
@@ -1837,5 +1827,4 @@ window.addEventListener('pagehide', () => {
 
 renderLibrary();
 fetchExperiences();
-runRegionPingTests();
 restartPollingInterval();

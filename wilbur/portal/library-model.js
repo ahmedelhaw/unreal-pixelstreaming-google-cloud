@@ -150,3 +150,117 @@ export function formatElapsed(ms) {
   const sec = totalSec % 60;
   return `${min}:${String(sec).padStart(2, '0')}`;
 }
+
+function candidateTypeOf(candidate) {
+  if (!candidate) return '';
+  if (typeof candidate.type === 'string' && candidate.type) return candidate.type.toLowerCase();
+  const match = String(candidate.candidate || '').match(/\btyp\s+([a-z0-9]+)\b/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
+// Measure UDP round-trip latency to a Coturn server via an unauthenticated WebRTC STUN Binding
+// request on :3478/udp. Requires zero extra firewall rules and produces zero HTTP console errors.
+export async function measureStunRtt(
+  stunUrl,
+  {
+    RTCPeerConnectionCtor = typeof RTCPeerConnection === 'function' ? RTCPeerConnection : null,
+    now = () => performance.now(),
+    timeoutMs = 2500,
+  } = {}
+) {
+  if (!stunUrl || typeof RTCPeerConnectionCtor !== 'function') return null;
+
+  let pc = null;
+  let timeoutId = null;
+  try {
+    pc = new RTCPeerConnectionCtor({ iceServers: [{ urls: stunUrl }] });
+    return await new Promise((resolve) => {
+      let settled = false;
+      let startedAt = now();
+      let hostSeen = false;
+
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        if (timeoutId !== null) {
+          clearTimeout(timeoutId);
+          timeoutId = null;
+        }
+        resolve(value);
+      };
+
+      timeoutId = setTimeout(() => finish(null), timeoutMs);
+
+      pc.onicecandidate = (event) => {
+        if (!event?.candidate) {
+          finish(null);
+          return;
+        }
+        const kind = candidateTypeOf(event.candidate);
+        if (kind === 'host' && !hostSeen) {
+          hostSeen = true;
+          startedAt = now();
+        } else if (kind === 'srflx') {
+          finish(Math.max(1, Math.round(now() - startedAt)));
+        }
+      };
+
+      pc.onicegatheringstatechange = () => {
+        if (pc.iceGatheringState === 'complete') finish(null);
+      };
+
+      Promise.resolve()
+        .then(() => {
+          pc.createDataChannel('ping');
+          return pc.createOffer();
+        })
+        .then((offer) => {
+          startedAt = now();
+          return pc.setLocalDescription(offer);
+        })
+        .catch(() => finish(null));
+    });
+  } catch {
+    return null;
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+    if (pc) {
+      try {
+        pc.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+}
+
+// Measure a region's latency using its Coturn STUN endpoint (1 warmup + 2 timed probes, keeping
+// the minimum). Falls back to same-origin /api/ping only for the gateway's own region if UDP
+// STUN is blocked or unavailable. Never hits external GCS URLs that log HTTP 400 errors.
+export async function probeRegionLatency({
+  stunUrl = '',
+  isServerRegion = false,
+  measureStun = measureStunRtt,
+  pingSameOrigin = null,
+  timedSamples = 2,
+} = {}) {
+  if (stunUrl) {
+    const warm = await measureStun(stunUrl);
+    if (typeof warm === 'number' && Number.isFinite(warm)) {
+      let bestMs = null;
+      for (let i = 0; i < timedSamples; i++) {
+        const ms = await measureStun(stunUrl);
+        if (typeof ms === 'number' && Number.isFinite(ms)) {
+          if (bestMs === null || ms < bestMs) bestMs = ms;
+        }
+      }
+      return bestMs !== null ? bestMs : warm;
+    }
+  }
+
+  if (isServerRegion && typeof pingSameOrigin === 'function') {
+    return await pingSameOrigin();
+  }
+
+  return null;
+}

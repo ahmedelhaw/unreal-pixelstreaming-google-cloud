@@ -10,7 +10,9 @@ import {
   isLaunchable,
   launchMessage,
   launchStepIndex,
+  measureStunRtt,
   pickVariant,
+  probeRegionLatency,
   rankRegions,
 } from '../portal/library-model.js';
 
@@ -179,4 +181,121 @@ test('formatElapsed', () => {
   assert.equal(formatElapsed(0), '0:00');
   assert.equal(formatElapsed(65_400), '1:05');
   assert.equal(formatElapsed(-5), '0:00');
+});
+
+test('measureStunRtt measures host-to-srflx RTT and always closes RTCPeerConnection', async () => {
+  let clock = 100;
+  let closed = false;
+  let receivedConfig = null;
+
+  class FakeRTCPeerConnection {
+    constructor(config) {
+      receivedConfig = config;
+      this.iceGatheringState = 'new';
+      this.onicecandidate = null;
+      this.onicegatheringstatechange = null;
+    }
+    createDataChannel() {}
+    async createOffer() {
+      return { type: 'offer', sdp: 'v=0' };
+    }
+    async setLocalDescription() {
+      clock = 105;
+      this.onicecandidate?.({ candidate: { type: 'host', candidate: 'candidate:1 1 udp 1 192.168.1.2 5000 typ host' } });
+      clock = 147;
+      this.onicecandidate?.({ candidate: { candidate: 'candidate:2 1 udp 1 203.0.113.5 5000 typ srflx' } });
+    }
+    close() {
+      closed = true;
+    }
+  }
+
+  const rtt = await measureStunRtt('stun:34.1.2.3:3478', {
+    RTCPeerConnectionCtor: FakeRTCPeerConnection,
+    now: () => clock,
+    timeoutMs: 500,
+  });
+
+  assert.equal(rtt, 42);
+  assert.equal(closed, true);
+  assert.deepEqual(receivedConfig, { iceServers: [{ urls: 'stun:34.1.2.3:3478' }] });
+});
+
+test('measureStunRtt returns null and closes connection when gathering completes without srflx', async () => {
+  let closed = false;
+
+  class BlockedUdpPeerConnection {
+    constructor() {
+      this.iceGatheringState = 'new';
+      this.onicecandidate = null;
+    }
+    createDataChannel() {}
+    async createOffer() {
+      return { type: 'offer', sdp: 'v=0' };
+    }
+    async setLocalDescription() {
+      this.onicecandidate?.({ candidate: { type: 'host', candidate: 'candidate:1 1 udp 1 10.0.0.2 5000 typ host' } });
+      this.onicecandidate?.({ candidate: null });
+    }
+    close() {
+      closed = true;
+    }
+  }
+
+  const rtt = await measureStunRtt('stun:34.1.2.3:3478', {
+    RTCPeerConnectionCtor: BlockedUdpPeerConnection,
+    timeoutMs: 500,
+  });
+
+  assert.equal(rtt, null);
+  assert.equal(closed, true);
+});
+
+test('measureStunRtt returns null when RTCPeerConnection is unavailable or stunUrl is empty', async () => {
+  assert.equal(await measureStunRtt('', { RTCPeerConnectionCtor: null }), null);
+  assert.equal(await measureStunRtt('stun:34.1.2.3:3478', { RTCPeerConnectionCtor: null }), null);
+});
+
+test('probeRegionLatency runs warmup + timed STUN samples and keeps the minimum', async () => {
+  const samples = [88, 36, 29];
+  const calls = [];
+  const ms = await probeRegionLatency({
+    stunUrl: 'stun:34.1.2.3:3478',
+    isServerRegion: true,
+    measureStun: async (url) => {
+      calls.push(url);
+      return samples.shift();
+    },
+    pingSameOrigin: async () => 999,
+  });
+
+  assert.equal(ms, 29);
+  assert.equal(calls.length, 3);
+});
+
+test('probeRegionLatency falls back to /api/ping only for serverRegion when STUN fails', async () => {
+  let fallbackCalled = 0;
+  const serverMs = await probeRegionLatency({
+    stunUrl: 'stun:34.1.2.3:3478',
+    isServerRegion: true,
+    measureStun: async () => null,
+    pingSameOrigin: async () => {
+      fallbackCalled += 1;
+      return 51;
+    },
+  });
+  assert.equal(serverMs, 51);
+  assert.equal(fallbackCalled, 1);
+
+  const remoteMs = await probeRegionLatency({
+    stunUrl: '',
+    isServerRegion: false,
+    measureStun: async () => null,
+    pingSameOrigin: async () => {
+      fallbackCalled += 1;
+      return 51;
+    },
+  });
+  assert.equal(remoteMs, null);
+  assert.equal(fallbackCalled, 1);
 });
