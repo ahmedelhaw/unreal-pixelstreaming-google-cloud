@@ -2,8 +2,8 @@
 // Pure (no gateway state, no I/O) so it can be unit-tested with Node
 // (see wilbur/test/activity-log.test.mjs).
 //
-// The history lives in this process only. It starts empty whenever the gateway starts, which
-// on Cloud Run means on every deploy or instance restart.
+// One log holds what this gateway process has seen since it started. portal-state.mjs merges
+// it with what earlier processes saved to the bucket.
 
 export const HOUR_MS = 3_600_000;
 export const DEFAULT_RETENTION_HOURS = 30 * 24;
@@ -13,6 +13,40 @@ export const VISIT_EVENT_GAP_MS = 10 * 60_000;
 
 export function hourStart(ts) {
   return Math.floor(ts / HOUR_MS) * HOUR_MS;
+}
+
+// Compact form for the admin console, built from an activity state
+// ({ hours: [{ t, v, p, n, visits, sessions, playSec }], events }) where v/p/n list emails.
+// People are listed once and referenced by index, so the browser can count unique people over
+// any range in its own time zone.
+export function toClientActivity(state, { startedAt, now = Date.now(), retentionHours = DEFAULT_RETENTION_HOURS } = {}) {
+  const people = [];
+  const indexOf = new Map();
+  const idx = (email) => {
+    let i = indexOf.get(email);
+    if (i === undefined) {
+      i = people.length;
+      people.push(email);
+      indexOf.set(email, i);
+    }
+    return i;
+  };
+  return {
+    startedAt: new Date(startedAt || now).toISOString(),
+    generatedAt: new Date(now).toISOString(),
+    retentionHours,
+    hours: (state?.hours || []).map((h) => ({
+      t: h.t,
+      v: (h.v || []).map(idx),
+      p: (h.p || []).map(idx),
+      n: (h.n || []).map(idx),
+      visits: h.visits || 0,
+      sessions: h.sessions || 0,
+      playSec: h.playSec || 0,
+    })),
+    people,
+    events: state?.events || [],
+  };
 }
 
 export function createActivityLog({
@@ -62,7 +96,28 @@ export function createActivityLog({
     if (events.length > maxEvents) events.length = maxEvents;
   }
 
+  // Everything this log holds, with people as emails. This is the form that is saved and merged.
+  function exportState(now = Date.now()) {
+    prune(now);
+    return {
+      hours: [...hours.values()]
+        .sort((a, b) => a.t - b.t)
+        .map((b) => ({
+          t: b.t,
+          v: [...b.visitors],
+          p: [...b.players],
+          n: [...b.newPeople],
+          visits: b.visits,
+          sessions: b.sessions,
+          playSec: Math.round(b.playMs / 1000),
+        })),
+      events: events.map((e) => ({ ...e, ts: new Date(e.ts).toISOString() })),
+    };
+  }
+
   return {
+    exportState,
+
     // The first time an identity is seen at all.
     recordNewPerson(email, ts = Date.now()) {
       if (!email) return;
@@ -114,38 +169,9 @@ export function createActivityLog({
       });
     },
 
-    // Compact form for the admin console. People are listed once and referenced by index, so
-    // the browser can count unique people over any range in its own time zone.
+    // Compact form for the admin console (see toClientActivity).
     serialize(now = Date.now()) {
-      prune(now);
-      const people = [];
-      const indexOf = new Map();
-      const idx = (email) => {
-        let i = indexOf.get(email);
-        if (i === undefined) {
-          i = people.length;
-          people.push(email);
-          indexOf.set(email, i);
-        }
-        return i;
-      };
-      const sorted = [...hours.values()].sort((a, b) => a.t - b.t);
-      return {
-        startedAt: new Date(startedAt).toISOString(),
-        generatedAt: new Date(now).toISOString(),
-        retentionHours,
-        hours: sorted.map((b) => ({
-          t: b.t,
-          v: [...b.visitors].map(idx),
-          p: [...b.players].map(idx),
-          n: [...b.newPeople].map(idx),
-          visits: b.visits,
-          sessions: b.sessions,
-          playSec: Math.round(b.playMs / 1000),
-        })),
-        people,
-        events: events.map((e) => ({ ...e, ts: new Date(e.ts).toISOString() })),
-      };
+      return toClientActivity(exportState(now), { startedAt, now, retentionHours });
     },
   };
 }

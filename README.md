@@ -96,7 +96,10 @@ Set `admin_emails` in `terraform/terraform.tfvars` (e.g. `admin_emails = ["admin
   - A searchable, sortable list of everyone seen, with per-person details (sign-in method, first and last seen, visits, play sessions, browser, IP addresses).
   - A plain-language feed of visits and finished play sessions.
 - **Operations** holds the technical side: GPU servers with **Load**, **Update build** and **Release hold** actions, the experience catalog and build sources, system and access settings, a live network diagram (collapsed by default), and the searchable event log with JSON snapshot export.
-- **History is kept in memory.** The people list, chart and feed start empty whenever the gateway starts, which on Cloud Run means on every deploy or instance restart. The chart marks earlier periods as "Not recorded". Hourly history is kept for 30 days while the instance keeps running.
+- **History is saved to your bucket.** People, play sessions and hourly activity are written to `gs://<unreal_builds_bucket>/portal-state/history.json` about once a minute and read back when the gateway starts, so they survive deploys and restarts. Hourly figures are kept for 30 days and people for 90 days after they were last seen.
+  - The gateway is granted write access to the `portal-state/` folder only, never to the builds next to it. That folder-level permission needs **uniform bucket-level access** on the bucket; `terraform output portal_history_storage` says where history is saved, or why it is not.
+  - Set `persist_portal_history = false` to keep history in memory only. The file contains visitor emails, IP addresses and browser names.
+  - If saving fails, the console says so (a badge on the Operations tab and the reason under **System and access**) and keeps the history in memory meanwhile.
 
 ---
 

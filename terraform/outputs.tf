@@ -13,6 +13,16 @@ output "wilbur_image_uri" {
   description = "Full Artifact Registry image URI deployed to Cloud Run."
 }
 
+output "portal_history_storage" {
+  value = (
+    local.portal_history_grant ? "gs://${var.unreal_builds_bucket}/${local.portal_state_object}" :
+    !var.persist_portal_history ? "off (persist_portal_history = false): history is kept in memory only" :
+    !var.manage_builds_bucket_iam ? "gs://${var.unreal_builds_bucket}/${local.portal_state_object} (bucket IAM is managed outside this stack: grant the gateway write access to portal-state/ yourself)" :
+    "not saved: bucket ${var.unreal_builds_bucket} does not use uniform bucket-level access, which a folder-only permission requires"
+  )
+  description = "Where the admin console's history is saved, or why it is not."
+}
+
 output "allowed_iap_principals" {
   value       = sort(tolist(local.iap_allowed_members))
   description = "Google domains, email addresses, and groups authorized via Direct IAP."

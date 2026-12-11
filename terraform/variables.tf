@@ -439,6 +439,12 @@ variable "manage_builds_bucket_iam" {
   description = "Grant roles/storage.objectViewer on var.unreal_builds_bucket to the GPU VM service account. Set false if bucket IAM is managed outside this Terraform stack."
 }
 
+variable "persist_portal_history" {
+  type        = bool
+  default     = true
+  description = "Save the admin console's history (people, play sessions, hourly activity) to portal-state/history.json in var.unreal_builds_bucket so it survives gateway restarts. The gateway is granted write access to that folder only, which requires uniform bucket-level access on the bucket. Set false to keep the history in memory only."
+}
+
 variable "games" {
   type = list(object({
     id                  = string

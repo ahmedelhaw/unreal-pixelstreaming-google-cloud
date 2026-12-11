@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 
 import { ABANDONED_JOB_TIMEOUT_MS, blocksNewLaunch, findActiveLaunch, isJobAbandoned } from './launch-guard.mjs';
-import { createActivityLog } from './activity-log.mjs';
+import { createActivityLog, toClientActivity } from './activity-log.mjs';
+import { HEARTBEAT_MS, createStateSync, mergeActivity, mergeSessions, mergeUserLists } from './portal-state.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORTAL_DIR = path.join(__dirname, 'portal');
@@ -55,6 +56,16 @@ const FEEDBACK_URL = (() => {
 })();
 const SERVER_REGION = (process.env.SERVER_REGION || 'asia-south1').trim();
 const UNREAL_BUILDS_BUCKET = (process.env.UNREAL_BUILDS_BUCKET || '').trim();
+// Object in the builds bucket where the admin console's history is saved (for example
+// "portal-state/history.json"). Empty keeps the history in memory only.
+const PORTAL_STATE_OBJECT = (process.env.PORTAL_STATE_OBJECT || '').trim().replace(/^\/+/, '');
+// Standard variable for pointing Cloud Storage clients at a local emulator (used for testing).
+const STORAGE_EMULATOR_HOST = (process.env.STORAGE_EMULATOR_HOST || '').trim().replace(/\/+$/, '');
+const STORAGE_API_BASE = !STORAGE_EMULATOR_HOST
+  ? 'https://storage.googleapis.com'
+  : /^https?:\/\//i.test(STORAGE_EMULATOR_HOST)
+  ? STORAGE_EMULATOR_HOST
+  : `http://${STORAGE_EMULATOR_HOST}`;
 const PORTAL_ASSETS_PREFIX = (process.env.PORTAL_ASSETS_PREFIX || 'portal-assets/')
   .trim()
   .replace(/^\/+/, '')
@@ -196,9 +207,11 @@ const activeWsSessions = new Map();   // sessionId -> live viewer WebSocket sess
 const recentSessions = [];            // completed viewer streaming sessions (newest first)
 const auditEvents = [];               // security & operational events (newest first)
 let auditSeq = 0;
-// Hourly visitor/player history and a people-activity feed for the admin console. In memory
-// only: it starts empty whenever this gateway instance starts.
+// Hourly visitor/player history and a people-activity feed for the admin console: what this
+// gateway instance has seen since it started. Earlier instances' history is read from the
+// bucket (see "History storage" below) and added to it when the console asks.
 const activityLog = createActivityLog({ startedAt: GATEWAY_STARTED_AT.getTime() });
+let historyDirty = false; // something worth saving happened since the last save
 
 function getClientIp(req) {
   const xff = String(req.headers['x-forwarded-for'] || '').trim();
@@ -307,14 +320,16 @@ function recordUserActivity(user, req, { isPageVisit = false, isPortalVisit = fa
   rec.lastPath = (req.url || '/').split('?')[0];
 
   // A person is "new" on their first visit to the portal itself, not when an admin page or
-  // an API call is the first thing seen from them.
+  // an API call is the first thing seen from them, and not when the saved history already
+  // knows them from before this instance started.
   if (isPortalVisit) {
     if (!rec.portalVisited) {
       rec.portalVisited = true;
-      activityLog.recordNewPerson(user.email);
+      if (!visitedBeforeThisInstance(user.email)) activityLog.recordNewPerson(user.email);
     }
     activityLog.recordVisit(user.email);
   }
+  historyDirty = true;
 
   if (isNew) {
     recordAudit('auth_first_seen', {
@@ -2618,6 +2633,161 @@ async function getGcpAccessToken() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// History storage: the admin console's people, sessions and hourly activity are saved to one
+// JSON object in the builds bucket so they survive restarts. See portal-state.mjs for how
+// overlapping instances are kept from overwriting or double-counting each other.
+// ---------------------------------------------------------------------------
+const HISTORY_STORAGE_ENABLED = Boolean(UNREAL_BUILDS_BUCKET && PORTAL_STATE_OBJECT);
+const HISTORY_STORAGE_URI = HISTORY_STORAGE_ENABLED ? `gs://${UNREAL_BUILDS_BUCKET}/${PORTAL_STATE_OBJECT}` : '';
+const GATEWAY_INSTANCE_ID = `${SERVICE_REVISION}-${crypto.randomUUID().slice(0, 8)}`;
+const HISTORY_SAVE_INTERVAL_MS = 60_000;
+const HISTORY_REFRESH_MS = 5 * 60_000;
+
+async function historyRequest(url, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  if (!STORAGE_EMULATOR_HOST) {
+    const token = await getGcpAccessToken();
+    if (!token) throw new Error('no Google Cloud credentials are available to this gateway');
+    headers.Authorization = `Bearer ${token}`;
+  }
+  return fetch(url, { ...options, headers, signal: AbortSignal.timeout(15_000) });
+}
+
+function describeStorageFailure(action, status) {
+  if (status === 401 || status === 403) {
+    return `the gateway is not allowed to ${action} ${HISTORY_STORAGE_URI} (HTTP ${status})`;
+  }
+  return `could not ${action} ${HISTORY_STORAGE_URI} (HTTP ${status})`;
+}
+
+const historyStore = {
+  async read() {
+    const url = `${STORAGE_API_BASE}/storage/v1/b/${encodeURIComponent(UNREAL_BUILDS_BUCKET)}/o/${encodeURIComponent(
+      PORTAL_STATE_OBJECT
+    )}?alt=media`;
+    const res = await historyRequest(url);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(describeStorageFailure('read', res.status));
+    const generation = res.headers.get('x-goog-generation') || '';
+    const text = await res.text();
+    let doc;
+    try {
+      doc = JSON.parse(text);
+    } catch {
+      throw new Error(`${HISTORY_STORAGE_URI} is not valid JSON; it was left untouched`);
+    }
+    if (!generation) throw new Error(`${HISTORY_STORAGE_URI} was returned without a generation number`);
+    return { doc, generation };
+  },
+  // generation 0 = create only if the object does not exist yet.
+  async write(doc, generation) {
+    const url =
+      `${STORAGE_API_BASE}/upload/storage/v1/b/${encodeURIComponent(UNREAL_BUILDS_BUCKET)}/o` +
+      `?uploadType=media&name=${encodeURIComponent(PORTAL_STATE_OBJECT)}&ifGenerationMatch=${encodeURIComponent(generation)}`;
+    const res = await historyRequest(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(doc),
+    });
+    if (res.status === 412) return { conflict: true };
+    if (!res.ok) throw new Error(describeStorageFailure('write', res.status));
+    return { conflict: false };
+  },
+};
+
+// This instance's own people records, as plain data.
+function exportLocalUsers() {
+  return Array.from(authenticatedUsers.values()).map((u) => ({
+    email: u.email,
+    displayName: u.displayName || '',
+    iapSubject: u.iapSubject,
+    iapAuthenticated: u.iapAuthenticated,
+    isAdmin: u.isAdmin,
+    firstSeen: u.firstSeen,
+    lastSeen: u.lastSeen,
+    lastIp: u.lastIp,
+    ips: Array.from(u.ips),
+    userAgent: u.userAgent,
+    browser: u.browser,
+    pageVisits: u.pageVisits,
+    apiRequests: u.apiRequests,
+    dispatchCount: u.dispatchCount,
+    totalSessions: u.totalSessions,
+    totalStreamSeconds: u.totalStreamSeconds,
+    lastPath: u.lastPath,
+    lastExperienceId: u.lastExperienceId,
+    lastExperienceTitle: u.lastExperienceTitle,
+    lastNodeKey: u.lastNodeKey,
+    portalVisited: Boolean(u.portalVisited),
+  }));
+}
+
+let lastHistoryWarning = '';
+const historySync = HISTORY_STORAGE_ENABLED
+  ? createStateSync({
+      store: historyStore,
+      instanceId: GATEWAY_INSTANCE_ID,
+      getLocalSnapshot: () => ({
+        startedAt: GATEWAY_STARTED_AT.toISOString(),
+        activity: activityLog.exportState(),
+        users: exportLocalUsers(),
+        sessions: recentSessions,
+      }),
+      // The same problem repeats every minute until it is fixed: log it once.
+      log: (message) => {
+        if (message === lastHistoryWarning) return;
+        lastHistoryWarning = message;
+        console.warn(`[history] ${message}`);
+      },
+    })
+  : null;
+
+// Did this person visit the portal before this instance started, according to the saved history?
+let knownVisitorsFrom = null;
+let knownVisitors = new Set();
+function visitedBeforeThisInstance(email) {
+  if (!historySync) return false;
+  const others = historySync.others();
+  if (others !== knownVisitorsFrom) {
+    knownVisitorsFrom = others;
+    knownVisitors = new Set(others.users.filter((u) => u.portalVisited).map((u) => u.email));
+  }
+  return knownVisitors.has(email);
+}
+
+function historyStorageStatus() {
+  if (!historySync) {
+    return { enabled: false, uri: '', lastSavedAt: null, lastError: '' };
+  }
+  const s = historySync.status();
+  return {
+    enabled: true,
+    uri: HISTORY_STORAGE_URI,
+    loaded: s.loaded,
+    lastSavedAt: s.lastSavedAt ? new Date(s.lastSavedAt).toISOString() : null,
+    lastError: s.lastError,
+  };
+}
+
+// Save when something changed (or to keep this instance's entry fresh); otherwise just pick up
+// what another instance may have saved.
+let historyLastWriteAttempt = 0;
+async function historyTick() {
+  if (!historySync || shuttingDown) return;
+  const now = Date.now();
+  const s = historySync.status();
+  if (historyDirty || now - historyLastWriteAttempt >= HEARTBEAT_MS) {
+    historyDirty = false;
+    historyLastWriteAttempt = now;
+    const saved = await historySync.save();
+    // Try again on the next tick if it did not go through (unless this instance was retired).
+    if (!saved && !historySync.status().retired) historyDirty = true;
+  } else if (!s.lastReadAt || now - s.lastReadAt >= HISTORY_REFRESH_MS) {
+    await historySync.load();
+  }
+}
+
 function putGcsAssetCache(key, entry) {
   if (entry.size > GCS_ASSET_MAX_CACHE_BYTES) return;
   const existing = gcsAssetCache.get(key);
@@ -3200,13 +3370,16 @@ function buildAdminOverview(liveStreamers, user) {
     });
   }
 
-  const usersList = Array.from(authenticatedUsers.values())
+  // Everyone the saved history knows plus everyone this instance has seen. Whether someone is
+  // online right now only ever comes from this instance.
+  const usersList = mergeUserLists([historySync ? historySync.others().users : [], exportLocalUsers()], { now: nowMs })
     .map((u) => {
       const playing = playingNow.get(u.email);
       const starting = startingNow.get(u.email);
-      const lastPing = u.lastLobbyPingMs || 0;
+      const live = authenticatedUsers.get(u.email);
+      const lastPing = live?.lastLobbyPingMs || 0;
       const inLobby =
-        lastPing > 0 && nowMs - lastPing <= LOBBY_PRESENCE_TTL_MS && (u.leftLobbyAtMs || 0) < lastPing;
+        lastPing > 0 && nowMs - lastPing <= LOBBY_PRESENCE_TTL_MS && (live?.leftLobbyAtMs || 0) < lastPing;
       const presence = playing ? 'playing' : starting ? 'starting' : inLobby ? 'online' : 'offline';
       return {
         email: u.email,
@@ -3222,7 +3395,7 @@ function buildAdminOverview(liveStreamers, user) {
         firstSeen: u.firstSeen,
         lastSeen: u.lastSeen,
         lastIp: u.lastIp,
-        uniqueIps: Array.from(u.ips),
+        uniqueIps: u.ips || [],
         browser: u.browser,
         userAgent: u.userAgent,
         pageVisits: u.pageVisits,
@@ -3237,7 +3410,7 @@ function buildAdminOverview(liveStreamers, user) {
         lastNodeKey: u.lastNodeKey,
       };
     })
-    .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+    .sort((a, b) => String(b.lastSeen || '').localeCompare(String(a.lastSeen || '')));
 
   const reservations = snapshots
     .filter((s) => s.reservation)
@@ -3287,6 +3460,7 @@ function buildAdminOverview(liveStreamers, user) {
     server: {
       region: SERVER_REGION,
       publicMode: ALLOW_PUBLIC_ACCESS,
+      historyStorage: historyStorageStatus(),
       startedAt: GATEWAY_STARTED_AT.toISOString(),
       uptimeSec: Math.round(process.uptime()),
       nodeVersion: process.version,
@@ -3391,7 +3565,10 @@ function buildAdminOverview(liveStreamers, user) {
     },
     users: usersList,
     activeSessions: activeSessionsList,
-    recentSessions,
+    recentSessions: mergeSessions(
+      [recentSessions, historySync ? historySync.others().sessions : []],
+      MAX_RECENT_SESSIONS
+    ),
     reservations,
     pools,
     nodes: snapshots.map((s) => serializeNodeSummary(s, true)),
@@ -3693,8 +3870,12 @@ const server = http.createServer(async (req, res) => {
     // Hourly visitor/player history and the people-activity feed (changes slowly, so the
     // console polls it less often than the overview).
     if (pathname === '/api/admin/activity' && req.method === 'GET') {
+      const others = historySync ? historySync.others() : null;
+      const activity = mergeActivity([others?.activity, activityLog.exportState()].filter(Boolean));
+      const ownStart = GATEWAY_STARTED_AT.toISOString();
+      const startedAt = others?.startedAt && others.startedAt < ownStart ? others.startedAt : ownStart;
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      res.end(JSON.stringify(activityLog.serialize()));
+      res.end(JSON.stringify({ ...toClientActivity(activity, { startedAt }), storage: historyStorageStatus() }));
       return;
     }
 
@@ -4048,6 +4229,7 @@ server.on('upgrade', (req, socket, head) => {
       activeWsSessions.set(sid, wsSession);
       if (userRec) userRec.totalSessions += 1;
       activityLog.recordPlayStart(user.email, wsSession.connectedAt);
+      historyDirty = true;
 
       recordAudit('stream_connect', {
         severity: 'stream',
@@ -4150,6 +4332,7 @@ server.on('upgrade', (req, socket, head) => {
         if (recentSessions.length > MAX_RECENT_SESSIONS) {
           recentSessions.length = MAX_RECENT_SESSIONS;
         }
+        historyDirty = true;
         recordAudit('stream_disconnect', {
           severity: 'stream',
           email: wsSession.email,
@@ -4238,6 +4421,25 @@ for (const target of GPU_BRIDGE_TARGETS) {
   startGpuBridgeLoop(target);
 }
 
+// Read the saved history before taking traffic, so returning visitors are recognised from the
+// first request. Never hold startup for more than a few seconds over it.
+if (historySync) {
+  const loaded = await Promise.race([historySync.load(), sleepMs(4000).then(() => null)]);
+  const knownPeople = historySync.others().users.length;
+  console.log(
+    !loaded
+      ? `[history] Starting without saved history from ${HISTORY_STORAGE_URI}: ${
+          loaded === null ? 'still loading' : historySync.status().lastError
+        }`
+      : knownPeople > 0
+      ? `[history] Loaded saved history from ${HISTORY_STORAGE_URI} (${knownPeople} people)`
+      : `[history] No earlier history at ${HISTORY_STORAGE_URI}; it will be created on the first save`
+  );
+  setInterval(historyTick, HISTORY_SAVE_INTERVAL_MS).unref();
+} else {
+  console.log('[history] No storage configured: admin history is kept in memory only.');
+}
+
 server.listen(PORT, '0.0.0.0', () => {
   console.log(
     `[gateway] Listening on http://0.0.0.0:${PORT} (catalog=${GAMES_CATALOG.length}, gpuTargets=${GPU_BRIDGE_TARGETS.length}, admins=${ADMIN_EMAILS.length})`
@@ -4256,7 +4458,9 @@ function shutdown(signal) {
   if (wilburProc) {
     try { wilburProc.kill('SIGTERM'); } catch {}
   }
-  setTimeout(() => process.exit(0), 2000).unref();
+  // Save the history one last time, but never hold shutdown for more than a few seconds.
+  const lastSave = historySync ? Promise.race([historySync.save(), sleepMs(4000)]) : Promise.resolve();
+  Promise.all([lastSave, sleepMs(2000)]).finally(() => process.exit(0));
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));

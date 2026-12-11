@@ -152,6 +152,45 @@ resource "google_storage_bucket_iam_member" "wilbur_bucket_viewer" {
   member = "serviceAccount:${google_service_account.wilbur.email}"
 }
 
+# ---------------------------------------------------------------------------
+# Admin console history (people, play sessions, hourly activity)
+# The gateway saves it to gs://<builds bucket>/portal-state/history.json so it survives
+# restarts. The gateway faces the internet, so it may write to that folder only, never to the
+# Unreal builds next to it. A folder-level permission needs uniform bucket-level access on
+# the bucket; without it nothing is granted and the history stays in memory.
+# ---------------------------------------------------------------------------
+
+data "google_storage_bucket" "builds" {
+  count = var.persist_portal_history && var.manage_builds_bucket_iam ? 1 : 0
+  name  = var.unreal_builds_bucket
+}
+
+locals {
+  portal_state_prefix          = "portal-state/"
+  portal_state_object          = "${local.portal_state_prefix}history.json"
+  builds_bucket_uniform_access = try(data.google_storage_bucket.builds[0].uniform_bucket_level_access, false)
+
+  # Grant the folder-only write permission from this stack.
+  portal_history_grant = var.persist_portal_history && var.manage_builds_bucket_iam && local.builds_bucket_uniform_access
+  # Tell the gateway to save history. When bucket IAM is managed outside this stack, the
+  # gateway tries anyway and the admin console reports it if it is not allowed.
+  portal_history_enabled = var.persist_portal_history && (local.portal_history_grant || !var.manage_builds_bucket_iam)
+}
+
+resource "google_storage_bucket_iam_member" "wilbur_portal_state_writer" {
+  count = local.portal_history_grant ? 1 : 0
+
+  bucket = var.unreal_builds_bucket
+  role   = "roles/storage.objectUser"
+  member = "serviceAccount:${google_service_account.wilbur.email}"
+
+  condition {
+    title       = "portal-state-folder-only"
+    description = "Gateway may write admin console history under ${local.portal_state_prefix} only"
+    expression  = "resource.name.startsWith(\"projects/_/buckets/${var.unreal_builds_bucket}/objects/${local.portal_state_prefix}\")"
+  }
+}
+
 # Least-privilege custom role for on-demand GPU VM lazy creation, start, stop, and status inspection
 # (no delete permissions, no org-level policy changes).
 resource "google_project_iam_custom_role" "wilbur_vm_operator" {
@@ -412,6 +451,10 @@ resource "google_cloud_run_v2_service" "wilbur" {
         value = var.unreal_builds_bucket
       }
       env {
+        name  = "PORTAL_STATE_OBJECT"
+        value = local.portal_history_enabled ? local.portal_state_object : ""
+      }
+      env {
         name  = "PORTAL_ASSETS_PREFIX"
         value = "portal-assets/"
       }
@@ -569,6 +612,7 @@ resource "google_cloud_run_v2_service" "wilbur" {
     google_project_iam_member.wilbur_vm_operator,
     google_service_account_iam_member.wilbur_act_as_gpu,
     google_storage_bucket_iam_member.wilbur_bucket_viewer,
+    google_storage_bucket_iam_member.wilbur_portal_state_writer,
     google_storage_bucket_object.vm_bootstrap_scripts,
   ]
 }

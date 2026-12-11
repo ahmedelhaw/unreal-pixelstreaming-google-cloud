@@ -39,6 +39,7 @@ const els = {
   chartNote: document.getElementById('chart-note'),
   chartTbody: document.getElementById('chart-tbody'),
   peopleCount: document.getElementById('people-count'),
+  peopleSubtitle: document.getElementById('people-subtitle'),
   peopleFilters: document.getElementById('people-filters'),
   peopleSearch: document.getElementById('people-search'),
   peopleTable: document.getElementById('people-table'),
@@ -381,9 +382,15 @@ function renderChart() {
   els.chartTotals.textContent = totalsText;
   els.chart.setAttribute('aria-label', `Visitors and players per ${s.unit}. ${totalsText}`);
 
-  els.chartNote.textContent = s.startedAt
-    ? `Recorded since ${formatDateTime(new Date(s.startedAt).toISOString())}, when the gateway last restarted. History is kept in memory, so it starts again after each deploy.`
-    : '';
+  const recordedSince = s.startedAt ? formatDateTime(new Date(s.startedAt).toISOString()) : '';
+  const storage = latestActivity.storage || {};
+  els.chartNote.textContent = !recordedSince
+    ? ''
+    : storage.enabled && !storage.lastError
+    ? `Recorded since ${recordedSince}. History is saved to your storage bucket, so it survives restarts; hourly figures are kept for 30 days.`
+    : storage.enabled
+    ? `Recorded since ${recordedSince}. History is not being saved right now, so anything new would be lost if the gateway restarted. See Operations for the reason.`
+    : `Recorded since ${recordedSince}, when the gateway last restarted. History is kept in memory, so it starts again after each deploy.`;
 
   setHtml(
     els.chartTbody,
@@ -500,6 +507,10 @@ function renderPeopleTable() {
     ui.peopleSort.dir
   );
 
+  els.peopleSubtitle.textContent = latestData.server?.historyStorage?.enabled
+    ? 'Everyone seen in the last 90 days. Select a person for details.'
+    : 'Everyone seen since the gateway last restarted. Select a person for details.';
+
   els.peopleCount.textContent =
     list.length === users.length
       ? plural(users.length, 'person', 'people')
@@ -522,7 +533,7 @@ function renderPeopleTable() {
   if (list.length === 0) {
     setHtml(
       els.peopleTbody,
-      `<tr><td colspan="8" class="empty-cell">${users.length === 0 ? 'Nobody has visited since the last restart.' : 'Nobody matches this search or filter.'}</td></tr>`
+      `<tr><td colspan="8" class="empty-cell">${users.length === 0 ? 'Nobody has visited yet.' : 'Nobody matches this search or filter.'}</td></tr>`
     );
     return;
   }
@@ -623,6 +634,8 @@ function opsAlerts(data) {
     const down = relays.filter((r) => !r.online).length;
     if (down > 0) alerts.push(`${plural(down, 'relay')} offline`);
   }
+  const storage = data.server?.historyStorage;
+  if (storage?.enabled && storage.lastError) alerts.push('History is not being saved');
   return alerts;
 }
 
@@ -852,6 +865,13 @@ function renderSystem(data) {
       ? wilburStreamers.map((s) => `${s.id} (${plural((s.subscribers || []).length, 'viewer')})`).join(', ')
       : 'None';
 
+  const storage = server.historyStorage || {};
+  const historyText = !storage.enabled
+    ? 'Not set up: history is kept in memory and starts again after each restart'
+    : storage.lastError
+    ? `${storage.uri} · not saving: ${storage.lastError}`
+    : `${storage.uri} · ${storage.lastSavedAt ? `last saved ${formatTime(storage.lastSavedAt)}` : 'nothing to save yet'}`;
+
   const items = [
     { k: 'Access', v: access },
     { k: 'Administrators', v: (auth.adminEmails || []).join(', ') || 'None' },
@@ -862,6 +882,7 @@ function renderSystem(data) {
     { k: 'Relay (TURN)', v: server.turnEndpoint, mono: true },
     { k: 'Builds bucket', v: server.buildsBucket || '—', mono: true },
     { k: 'Portal images', v: server.portalAssetsUri || 'Bundled with the gateway', mono: true },
+    { k: 'History storage', v: historyText, mono: Boolean(storage.enabled) },
     { k: 'Gateway', v: `${gw.revision || 'local'} · Node ${server.nodeVersion} · started ${formatDateTime(server.startedAt)}` },
     { k: 'Registered streams', v: streamersText, mono: true },
   ];

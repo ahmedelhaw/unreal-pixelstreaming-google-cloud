@@ -37,6 +37,9 @@ turn_machine_type    = "e2-standard-2"
 # vs `.zip` archives (downloaded and extracted atomically).
 unreal_builds_bucket     = "unreal-pixelstreaming"
 manage_builds_bucket_iam = true
+# Save the admin console's history to portal-state/history.json in the bucket above so it
+# survives gateway restarts (needs uniform bucket-level access on the bucket).
+persist_portal_history = true
 
 # Additional regional VPC subnets for multi-region GPU pools.
 extra_subnets = {
