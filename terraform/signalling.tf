@@ -468,6 +468,10 @@ resource "google_cloud_run_v2_service" "wilbur" {
         value = "${var.turn_relay_min_port}-${var.turn_relay_max_port}"
       }
       env {
+        name  = "TURN_REGIONS_JSON"
+        value = jsonencode(local.turn_endpoints)
+      }
+      env {
         name  = "ENFORCE_IAP_HEADER"
         value = var.allow_public_access ? "false" : "true"
       }

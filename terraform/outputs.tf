@@ -20,7 +20,22 @@ output "allowed_iap_principals" {
 
 output "turn_server" {
   value       = var.enable_turn ? "turn:${google_compute_address.turn_public[0].address}:3478" : "disabled"
-  description = "Coturn STUN/TURN endpoint advertised to viewers and streamers (ephemeral HMAC auth)."
+  description = "Primary Coturn STUN/TURN endpoint advertised to viewers and streamers (ephemeral HMAC auth)."
+}
+
+output "turn_servers" {
+  value = {
+    for r, t in local.turn_endpoints : r => {
+      vm_name      = t.vmName
+      zone         = t.zone
+      machine_type = t.machineType
+      public_ip    = t.publicIp
+      internal_ip  = t.internalIp
+      uri          = "turn:${t.publicIp}:${t.port}"
+      primary      = t.primary
+    }
+  }
+  description = "All regional Coturn STUN/TURN relay endpoints (routed per GPU region by gateway.mjs)."
 }
 
 output "gpu_public_ip" {

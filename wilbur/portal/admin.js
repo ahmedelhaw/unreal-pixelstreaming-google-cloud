@@ -843,31 +843,53 @@ function renderTopology(data) {
     ],
   });
 
+  const turnNodes = Array.isArray(turn.nodes) && turn.nodes.length > 0 ? turn.nodes : [];
+  const multiTurn = turnNodes.length > 1;
+  const turnOnlineCount = turnNodes.filter((t) => t.online).length;
+
   const turnStatus = !turn.configured
     ? { label: 'STUN Only', badgeTone: 'muted', cardTone: 'muted' }
-    : turn.online
-      ? {
-          label: turn.latencyMs != null ? `Online · ${turn.latencyMs}ms` : 'Online',
-          badgeTone: 'good',
-          cardTone: 'healthy',
-        }
-      : { label: 'Unreachable', badgeTone: 'error', cardTone: 'error' };
+    : multiTurn
+      ? turnOnlineCount === turnNodes.length
+        ? { label: `Online · ${turnOnlineCount}/${turnNodes.length}`, badgeTone: 'good', cardTone: 'healthy' }
+        : turnOnlineCount > 0
+          ? { label: `Degraded · ${turnOnlineCount}/${turnNodes.length}`, badgeTone: 'warn', cardTone: 'warn' }
+          : { label: `Offline · 0/${turnNodes.length}`, badgeTone: 'error', cardTone: 'error' }
+      : turn.online
+        ? {
+            label: turn.latencyMs != null ? `Online · ${turn.latencyMs}ms` : 'Online',
+            badgeTone: 'good',
+            cardTone: 'healthy',
+          }
+        : { label: 'Unreachable', badgeTone: 'error', cardTone: 'error' };
+
+  const turnDetails = multiTurn
+    ? [
+        { k: 'Topology', v: `${turnNodes.length} Regional Coturn Relays (${turnOnlineCount}/${turnNodes.length} online)` },
+        { k: 'Machine Type', v: turn.machineType || 'e2-small' },
+        { k: 'UDP Relay Range', v: `UDP ${turn.relayRange} (Per-Region Auto-Routing)` },
+        ...turnNodes.map((t) => ({
+          k: `${t.region}${t.primary ? ' (Primary)' : ''}`,
+          v: `${t.online ? `Online${t.latencyMs != null ? ` · ${t.latencyMs}ms` : ''}` : 'Unreachable'} · ${t.publicIp}:${t.port} (VPC ${t.internalIp})`,
+        })),
+      ]
+    : [
+        { k: 'Instance Name', v: turn.vmName || 'Not provisioned (STUN fallback)' },
+        { k: 'Machine & Zone', v: [turn.machineType, turn.zone].filter(Boolean).join(' · ') || '—' },
+        { k: 'Public Endpoint', v: turn.publicIp ? `${turn.publicIp}:${turn.port} (TCP/UDP)` : server.turnEndpoint || 'stun.l.google.com:19302' },
+        { k: 'VPC Internal IP', v: turn.internalIp ? `${turn.internalIp}:${turn.port}` : '—' },
+        { k: 'UDP Relay Range', v: `UDP ${turn.relayRange}` },
+        { k: 'Health Probe', v: turn.configured ? `${turn.online ? 'TCP reachable' : 'TCP probe failed'}${turn.latencyMs != null ? ` (${turn.latencyMs} ms)` : ''}${turn.lastChecked ? ` at ${formatTime(turn.lastChecked)}` : ''}` : 'Disabled' },
+      ];
 
   registerNode('turn', {
-    title: turn.vmName || 'Coturn STUN / TURN Relay',
-    shortTitle: turn.vmName || 'Coturn TURN',
+    title: multiTurn ? `Regional Coturn Relays (${turnNodes.length})` : turn.vmName || 'Coturn STUN / TURN Relay',
+    shortTitle: multiTurn ? `Coturn (${turnNodes.length} regions)` : turn.vmName || 'Coturn TURN',
     serviceLabel: 'Compute Engine · Coturn WebRTC Relay',
     icon: TOPO_ICONS.computeEngine,
     badgeLabel: turnStatus.label,
     badgeTone: turnStatus.badgeTone,
-    details: [
-      { k: 'Instance Name', v: turn.vmName || 'Not provisioned (STUN fallback)' },
-      { k: 'Machine & Zone', v: [turn.machineType, turn.zone].filter(Boolean).join(' · ') || '—' },
-      { k: 'Public Endpoint', v: turn.publicIp ? `${turn.publicIp}:${turn.port} (TCP/UDP)` : server.turnEndpoint || 'stun.l.google.com:19302' },
-      { k: 'VPC Internal IP', v: turn.internalIp ? `${turn.internalIp}:${turn.port}` : '—' },
-      { k: 'UDP Relay Range', v: `UDP ${turn.relayRange}` },
-      { k: 'Health Probe', v: turn.configured ? `${turn.online ? 'TCP reachable' : 'TCP probe failed'}${turn.latencyMs != null ? ` (${turn.latencyMs} ms)` : ''}${turn.lastChecked ? ` at ${formatTime(turn.lastChecked)}` : ''}` : 'Disabled' },
-    ],
+    details: turnDetails,
   });
 
   const controlCardsHtml = `
@@ -925,15 +947,23 @@ function renderTopology(data) {
             <span class="topo-service-kicker">Coturn TURN</span>
             ${topoBadgeHtml(turnStatus.label, turnStatus.badgeTone, true)}
           </div>
-          <span class="topo-node-title" title="${esc(turn.vmName || 'Coturn TURN')}">${esc(turn.vmName || 'STUN Fallback')}</span>
+          <span class="topo-node-title" title="${esc(multiTurn ? `${turnNodes.length} Regional Coturn Relays` : turn.vmName || 'Coturn TURN')}">${esc(multiTurn ? `Regional Coturn (${turnNodes.length})` : turn.vmName || 'STUN Fallback')}</span>
         </div>
       </div>
       <div class="topo-node-meta">
-        ${renderTopoKvRows([
-          { k: 'Spec', v: [turn.machineType, turn.zone].filter(Boolean).join(' · ') || 'Managed fallback' },
-          { k: 'Public', v: turn.publicIp ? `${turn.publicIp}:${turn.port}` : 'stun.l.google.com:19302', tone: 'strong' },
-          { k: 'VPC / Relay', v: turn.internalIp ? `${turn.internalIp} · UDP ${turn.relayRange}` : `UDP ${turn.relayRange}` },
-        ])}
+        ${renderTopoKvRows(
+          multiTurn
+            ? [
+                { k: 'Spec', v: `${turn.machineType || 'e2-small'} · ${turnNodes.length} regions` },
+                { k: 'Regions', v: turnNodes.map((t) => t.region).join(', '), tone: 'strong' },
+                { k: 'Relay', v: `UDP ${turn.relayRange} · Per-Region` },
+              ]
+            : [
+                { k: 'Spec', v: [turn.machineType, turn.zone].filter(Boolean).join(' · ') || 'Managed fallback' },
+                { k: 'Public', v: turn.publicIp ? `${turn.publicIp}:${turn.port}` : 'stun.l.google.com:19302', tone: 'strong' },
+                { k: 'VPC / Relay', v: turn.internalIp ? `${turn.internalIp} · UDP ${turn.relayRange}` : `UDP ${turn.relayRange}` },
+              ]
+        )}
       </div>
     </button>`;
 

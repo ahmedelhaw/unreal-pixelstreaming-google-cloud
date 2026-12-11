@@ -249,6 +249,25 @@ variable "turn_relay_max_port" {
   }
 }
 
+variable "extra_turn_zones" {
+  type        = map(string)
+  default     = {}
+  description = <<-D
+    Optional additional regional Coturn STUN/TURN relay VMs for low-latency multi-region streaming
+    (map of GCP region => zone, e.g. { "asia-south1" = "asia-south1-a", "us-east4" = "us-east4-a" }).
+    Each region must exist in extra_subnets (or match var.region). All regional Coturn VMs share the
+    same Secret Manager HMAC auth secret and are routed per-region by gateway.mjs.
+  D
+
+  validation {
+    condition = alltrue([
+      for r, z in var.extra_turn_zones :
+      can(regex("^[a-z]+-[a-z0-9]+$", r)) && startswith(z, "${r}-")
+    ])
+    error_message = "Each extra_turn_zones entry must map a GCP region to a zone within that same region (e.g. \"asia-south1\" = \"asia-south1-a\")."
+  }
+}
+
 # ---------------------------------------------------------------------------
 # GPU VM (Windows Server on G4 / NVIDIA RTX PRO 6000 — NO Local SSD)
 # ---------------------------------------------------------------------------

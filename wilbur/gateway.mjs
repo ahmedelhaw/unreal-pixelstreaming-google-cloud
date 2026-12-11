@@ -36,6 +36,7 @@ const TURN_INTERNAL_IP = (process.env.TURN_INTERNAL_IP || '').trim();
 const TURN_ZONE = (process.env.TURN_ZONE || '').trim();
 const TURN_MACHINE_TYPE = (process.env.TURN_MACHINE_TYPE || '').trim();
 const TURN_RELAY_RANGE = (process.env.TURN_RELAY_RANGE || '49152-65535').trim();
+const TURN_REGIONS_RAW = (process.env.TURN_REGIONS_JSON || '').trim();
 
 const STREAMER_BRIDGE_TOKEN = (process.env.STREAMER_BRIDGE_TOKEN || '').trim();
 const PORTAL_TITLE = (process.env.PORTAL_TITLE || 'Stream 3D Worlds').trim();
@@ -368,6 +369,85 @@ function buildPeerOptionsFile() {
   const filePath = '/tmp/peer_options.json';
   fs.writeFileSync(filePath, JSON.stringify({ iceServers }), { mode: 0o600 });
   return filePath;
+}
+
+const TURN_ENDPOINTS_BY_REGION = (() => {
+  const map = new Map();
+  if (TURN_REGIONS_RAW) {
+    try {
+      const parsed = JSON.parse(TURN_REGIONS_RAW);
+      if (parsed && typeof parsed === 'object') {
+        for (const [regionKey, ep] of Object.entries(parsed)) {
+          if (!ep || typeof ep !== 'object') continue;
+          const region = String(ep.region || regionKey || '').trim();
+          const publicIp = String(ep.publicIp || '').trim();
+          const internalIp = String(ep.internalIp || '').trim();
+          if (!region || (!publicIp && !internalIp)) continue;
+          map.set(region, {
+            region,
+            zone: String(ep.zone || '').trim(),
+            vmName: String(ep.vmName || '').trim(),
+            machineType: String(ep.machineType || TURN_MACHINE_TYPE || '').trim(),
+            publicIp,
+            internalIp,
+            port: Number.parseInt(String(ep.port || TURN_PORT || 3478), 10) || 3478,
+            primary: Boolean(ep.primary),
+          });
+        }
+      }
+    } catch (err) {
+      console.error(`[gateway] Failed to parse TURN_REGIONS_JSON: ${err.message}`);
+    }
+  }
+  if (map.size === 0 && (TURN_HOST || TURN_INTERNAL_IP)) {
+    const primaryRegion = SERVER_REGION || 'primary';
+    map.set(primaryRegion, {
+      region: primaryRegion,
+      zone: TURN_ZONE || '',
+      vmName: TURN_VM_NAME || 'pixelstreaming-turn',
+      machineType: TURN_MACHINE_TYPE || '',
+      publicIp: TURN_HOST,
+      internalIp: TURN_INTERNAL_IP,
+      port: Number.parseInt(TURN_PORT, 10) || 3478,
+      primary: true,
+    });
+  }
+  return map;
+})();
+
+const PRIMARY_TURN_ENDPOINT =
+  Array.from(TURN_ENDPOINTS_BY_REGION.values()).find((ep) => ep.primary) ||
+  Array.from(TURN_ENDPOINTS_BY_REGION.values())[0] ||
+  null;
+
+function resolveTurnForRegion(region) {
+  const key = String(region || '').trim();
+  if (key && TURN_ENDPOINTS_BY_REGION.has(key)) {
+    return TURN_ENDPOINTS_BY_REGION.get(key);
+  }
+  return PRIMARY_TURN_ENDPOINT;
+}
+
+function rewriteConfigTurnHost(data, isBinary, targetHost) {
+  if (isBinary || !TURN_HOST || !targetHost || targetHost === TURN_HOST) return null;
+  const raw = typeof data === 'string' ? data : data.toString('utf8');
+  if (!raw.includes(TURN_HOST)) return null;
+  try {
+    const msg = JSON.parse(raw);
+    if (msg?.type === 'config' && Array.isArray(msg?.peerConnectionOptions?.iceServers)) {
+      for (const srv of msg.peerConnectionOptions.iceServers) {
+        if (Array.isArray(srv.urls)) {
+          srv.urls = srv.urls.map((u) => String(u).replaceAll(TURN_HOST, targetHost));
+        } else if (typeof srv.urls === 'string') {
+          srv.urls = srv.urls.replaceAll(TURN_HOST, targetHost);
+        }
+      }
+      return JSON.stringify(msg);
+    }
+  } catch {
+    // Forward unmodified if payload isn't JSON
+  }
+  return null;
 }
 
 function buildTurnSecretFile() {
@@ -737,28 +817,16 @@ function startGpuBridgeLoop(target) {
       });
       wilburWs.on('message', (data, isBinary) => {
         if (gpuWs.readyState !== WebSocket.OPEN) return;
-        // When GPU VMs have no external IP and no Cloud NAT, rewrite TURN_HOST -> TURN_INTERNAL_IP
-        // in Wilbur's config message so Unreal reaches Coturn directly over the private VPC.
-        if (!isBinary && GPU_NO_EXTERNAL_IP && TURN_HOST && TURN_INTERNAL_IP) {
-          const raw = typeof data === 'string' ? data : data.toString('utf8');
-          if (raw.includes(TURN_HOST)) {
-            try {
-              const msg = JSON.parse(raw);
-              if (msg?.type === 'config' && Array.isArray(msg?.peerConnectionOptions?.iceServers)) {
-                for (const srv of msg.peerConnectionOptions.iceServers) {
-                  if (Array.isArray(srv.urls)) {
-                    srv.urls = srv.urls.map((u) => String(u).replaceAll(TURN_HOST, TURN_INTERNAL_IP));
-                  } else if (typeof srv.urls === 'string') {
-                    srv.urls = srv.urls.replaceAll(TURN_HOST, TURN_INTERNAL_IP);
-                  }
-                }
-                gpuWs.send(JSON.stringify(msg), { binary: false });
-                return;
-              }
-            } catch {
-              // Forward unmodified if payload isn't JSON
-            }
-          }
+        // Route each GPU node to its regional Coturn (private VPC internal IP when GPU VMs have no
+        // external IP, or regional public IP otherwise) so media stays in-region with zero tromboning.
+        const nodeTurn = resolveTurnForRegion(target.region);
+        const streamerTurnHost = GPU_NO_EXTERNAL_IP
+          ? (nodeTurn?.internalIp || TURN_INTERNAL_IP)
+          : (nodeTurn?.publicIp || TURN_HOST);
+        const rewritten = rewriteConfigTurnHost(data, isBinary, streamerTurnHost);
+        if (rewritten !== null) {
+          gpuWs.send(rewritten, { binary: false });
+          return;
         }
         gpuWs.send(data, { binary: isBinary });
       });
@@ -3216,6 +3284,22 @@ function buildAdminOverview(liveStreamers, user) {
         online: Boolean(TURN_HOST) ? turnHealth.online : false,
         latencyMs: turnHealth.latencyMs,
         lastChecked: turnHealth.lastChecked,
+        nodes: Array.from(TURN_ENDPOINTS_BY_REGION.values()).map((ep) => {
+          const h = turnHealthByRegion.get(ep.region) || { online: false, latencyMs: null, lastChecked: null };
+          return {
+            region: ep.region,
+            zone: ep.zone,
+            vmName: ep.vmName,
+            machineType: ep.machineType,
+            publicIp: ep.publicIp,
+            internalIp: ep.internalIp,
+            port: ep.port,
+            primary: ep.primary,
+            online: h.online,
+            latencyMs: h.latencyMs,
+            lastChecked: h.lastChecked,
+          };
+        }),
       },
       storage: {
         bucket: UNREAL_BUILDS_BUCKET,
@@ -3945,9 +4029,17 @@ server.on('upgrade', (req, socket, head) => {
     });
 
     upstreamWs.on('message', (data, isBinary) => {
-      if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(data, { binary: isBinary });
+      if (clientWs.readyState !== WebSocket.OPEN) return;
+      if (!isStreamerPath && wsSession && TURN_ENDPOINTS_BY_REGION.size > 1) {
+        const targetNode = wsSession.nodeKey ? gpuBridgeState.get(wsSession.nodeKey) : null;
+        const playerTurn = resolveTurnForRegion(targetNode?.region || SERVER_REGION);
+        const rewritten = rewriteConfigTurnHost(data, isBinary, playerTurn?.publicIp || TURN_HOST);
+        if (rewritten !== null) {
+          clientWs.send(rewritten, { binary: false });
+          return;
+        }
       }
+      clientWs.send(data, { binary: isBinary });
     });
 
     let finalized = false;
@@ -4005,10 +4097,11 @@ const turnHealth = {
   latencyMs: null,
   lastChecked: null,
 };
+const turnHealthByRegion = new Map();
 
-function startTurnHealthLoop() {
-  const probeHost = TURN_INTERNAL_IP || TURN_HOST;
-  const probePort = Number.parseInt(TURN_PORT, 10) || 3478;
+function probeTurnEndpoint(ep) {
+  const probeHost = ep.internalIp || ep.publicIp;
+  const probePort = Number.parseInt(String(ep.port || TURN_PORT || 3478), 10) || 3478;
   if (!probeHost) return;
 
   const probeOnce = () => {
@@ -4016,14 +4109,22 @@ function startTurnHealthLoop() {
     const started = Date.now();
     let settled = false;
     const socket = net.createConnection({ host: probeHost, port: probePort });
-    socket.setTimeout(2000);
+    socket.setTimeout(2500);
 
     const finish = (ok) => {
       if (settled) return;
       settled = true;
-      turnHealth.online = ok;
-      turnHealth.latencyMs = ok ? Math.max(1, Date.now() - started) : null;
-      turnHealth.lastChecked = new Date().toISOString();
+      const sample = {
+        online: ok,
+        latencyMs: ok ? Math.max(1, Date.now() - started) : null,
+        lastChecked: new Date().toISOString(),
+      };
+      turnHealthByRegion.set(ep.region, sample);
+      if (ep.primary || ep === PRIMARY_TURN_ENDPOINT) {
+        turnHealth.online = sample.online;
+        turnHealth.latencyMs = sample.latencyMs;
+        turnHealth.lastChecked = sample.lastChecked;
+      }
       try { socket.destroy(); } catch {}
       if (!shuttingDown) {
         setTimeout(probeOnce, 15000).unref();
@@ -4036,6 +4137,13 @@ function startTurnHealthLoop() {
   };
 
   setTimeout(probeOnce, 2000).unref();
+}
+
+function startTurnHealthLoop() {
+  for (const ep of TURN_ENDPOINTS_BY_REGION.values()) {
+    turnHealthByRegion.set(ep.region, { online: false, latencyMs: null, lastChecked: null });
+    probeTurnEndpoint(ep);
+  }
 }
 
 startWilbur();
