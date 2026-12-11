@@ -45,6 +45,7 @@ using System.IO;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -452,6 +453,87 @@ public class PixelStreamingVpcBridge
         return string.Join("\n", allLines, 0, endIdx);
     }
 
+    private static string ExtractXmlTag(string xml, string tagName)
+    {
+        var m = Regex.Match(xml, "<" + Regex.Escape(tagName) + ">([\\s\\S]*?)</" + Regex.Escape(tagName) + ">", RegexOptions.IgnoreCase);
+        if (!m.Success) return "";
+        return m.Groups[1].Value.Trim();
+    }
+
+    private static string FormatCrashContextXml(string crashXmlPath)
+    {
+        try
+        {
+            string xml;
+            using (var fs = new FileStream(crashXmlPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var sr = new StreamReader(fs, Encoding.UTF8))
+            {
+                char[] buf = new char[524288];
+                int n = sr.Read(buf, 0, buf.Length);
+                xml = new string(buf, 0, n);
+            }
+
+            var sb = new StringBuilder();
+            string[] fields = new string[]
+            {
+                "CrashType",
+                "SecondsSinceStart",
+                "GameStateName",
+                "ErrorMessage",
+                "GPUCrash.D3DDeviceRemovedReason",
+                "RHI.RHIName",
+                "RHI.AdapterName",
+                "RHI.UserDriverVersion",
+                "RHI.HasAftermathCrashDump",
+                "RHI.DREDHasBreadcrumbData",
+                "RHI.DREDHasPageFaultData"
+            };
+            foreach (string f in fields)
+            {
+                string v = ExtractXmlTag(xml, f);
+                if (!string.IsNullOrEmpty(v))
+                {
+                    sb.AppendLine(f + ": " + v);
+                }
+            }
+
+            string pCallStack = ExtractXmlTag(xml, "PCallStack");
+            if (!string.IsNullOrEmpty(pCallStack))
+            {
+                sb.AppendLine();
+                sb.AppendLine("--- PCallStack ---");
+                sb.AppendLine(pCallStack);
+            }
+
+            // Find the crashed thread (<IsCrashed>true</IsCrashed>)
+            var threadMatches = Regex.Matches(xml, "<Thread>([\\s\\S]*?)</Thread>", RegexOptions.IgnoreCase);
+            foreach (Match tm in threadMatches)
+            {
+                string tXml = tm.Groups[1].Value;
+                if (tXml.IndexOf("<IsCrashed>true</IsCrashed>", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string tName = ExtractXmlTag(tXml, "ThreadName");
+                    string tId = ExtractXmlTag(tXml, "ThreadID");
+                    string tStack = ExtractXmlTag(tXml, "CallStack");
+                    sb.AppendLine();
+                    sb.AppendLine("--- Crashed Thread: " + tName + " (TID " + tId + ") ---");
+                    sb.AppendLine(tStack);
+                    break;
+                }
+            }
+
+            if (sb.Length == 0)
+            {
+                return xml.Length > 12000 ? xml.Substring(0, 12000) : xml;
+            }
+            return sb.ToString();
+        }
+        catch (Exception ex)
+        {
+            return "(Could not parse CrashContext.runtime-xml: " + ex.Message + ")";
+        }
+    }
+
     private static string ReadCrashLogs(int maxLines, int maxBytes, out string pathDesc, out string updatedAt, out bool truncated)
     {
         truncated = false;
@@ -461,6 +543,17 @@ public class PixelStreamingVpcBridge
         int maxEvents = Math.Min(Math.Max(maxLines / 5, 10), 40);
         int foundEvents = 0;
 
+        string crashXml = FindLatestUnderSystemProfile("Crashes", "CrashContext.runtime-xml", true);
+        if (!string.IsNullOrEmpty(crashXml) && File.Exists(crashXml))
+        {
+            var fi = new FileInfo(crashXml);
+            updatedAt = fi.LastWriteTimeUtc.ToString("o");
+            sb.AppendLine("=== Latest Unreal CrashContext (" + fi.LastWriteTimeUtc.ToString("s") + "Z) ===");
+            sb.AppendLine("Path: " + crashXml);
+            sb.AppendLine(FormatCrashContextXml(crashXml));
+            sb.AppendLine();
+        }
+
         sb.AppendLine("=== Windows Application Event Log (Recent Crash / Error Entries) ===");
         try
         {
@@ -469,7 +562,7 @@ public class PixelStreamingVpcBridge
                 int total = evLog.Entries.Count;
                 int scanned = 0;
                 DateTime latestTs = DateTime.MinValue;
-                for (int i = total - 1; i >= 0 && scanned < 600 && foundEvents < maxEvents; i--)
+                for (int i = total - 1; i >= 0 && scanned < 2000 && foundEvents < maxEvents; i--)
                 {
                     scanned++;
                     EventLogEntry entry;
@@ -482,6 +575,11 @@ public class PixelStreamingVpcBridge
                     }
 
                     string src = entry.Source ?? "";
+                    if (src.Equals("google_metadata_script_runner", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
                     string msg = entry.Message ?? "";
                     bool relevant =
                         src.Equals("Application Error", StringComparison.OrdinalIgnoreCase) ||
@@ -503,7 +601,7 @@ public class PixelStreamingVpcBridge
                     sb.AppendLine("---");
                     foundEvents++;
                 }
-                if (latestTs > DateTime.MinValue)
+                if (latestTs > DateTime.MinValue && string.IsNullOrEmpty(crashXml))
                 {
                     updatedAt = latestTs.ToString("o");
                 }
@@ -516,19 +614,7 @@ public class PixelStreamingVpcBridge
 
         if (foundEvents == 0)
         {
-            sb.AppendLine("(No recent application crash entries found in the last 600 Application log events.)");
-        }
-
-        string crashXml = FindLatestUnderSystemProfile("Crashes", "CrashContext.runtime-xml", true);
-        if (!string.IsNullOrEmpty(crashXml) && File.Exists(crashXml))
-        {
-            sb.AppendLine();
-            sb.AppendLine("=== Latest Unreal CrashContext: " + crashXml + " ===");
-            bool xmlTrunc;
-            long xmlSize;
-            string xmlUpdated;
-            string xmlBody = ReadTailOfFile(crashXml, 120, 16384, out xmlTrunc, out xmlSize, out xmlUpdated);
-            sb.AppendLine(xmlBody);
+            sb.AppendLine("(No recent application crash entries found in the last 2000 Application log events.)");
         }
 
         string result = sb.ToString();
