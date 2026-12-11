@@ -237,6 +237,30 @@ function Test-NvidiaDriver {
 }
 
 Log 'Step 1: NVIDIA GPU driver'
+# Raise Windows WDDM GPU TDR timeout from the 2s default to 60s so heavy D3D12 / CUDA /
+# NVENC level transitions do not trigger DXGI_ERROR_DEVICE_HUNG (0x887A0006).
+try {
+    $gfxKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers'
+    if (-not (Test-Path $gfxKey)) { New-Item -Path $gfxKey -Force | Out-Null }
+    $curTdr    = (Get-ItemProperty -Path $gfxKey -Name 'TdrDelay' -ErrorAction SilentlyContinue).TdrDelay
+    $curTdrDdi = (Get-ItemProperty -Path $gfxKey -Name 'TdrDdiDelay' -ErrorAction SilentlyContinue).TdrDdiDelay
+    if ($curTdr -ne 60 -or $curTdrDdi -ne 60) {
+        New-ItemProperty -Path $gfxKey -Name 'TdrDelay' -PropertyType DWord -Value 60 -Force | Out-Null
+        New-ItemProperty -Path $gfxKey -Name 'TdrDdiDelay' -PropertyType DWord -Value 60 -Force | Out-Null
+        Log 'Configured GPU TDR timeouts (TdrDelay=60, TdrDdiDelay=60)'
+        if ((Test-NvidiaDriver) -and -not (Get-Marker 'gpu-tdr-applied')) {
+            Set-Marker 'gpu-tdr-applied' '60'
+            Log 'Rebooting once so Windows WDDM applies the new GPU TDR timeout'
+            Set-GuestAttr 'status' 'rebooting-for-gpu-tdr'
+            try { Stop-Transcript | Out-Null } catch {}
+            Restart-Computer -Force
+            exit 0
+        }
+    }
+} catch {
+    Log "WARNING: Failed to configure GPU TDR timeouts: $($_.Exception.Message)"
+}
+
 if (Test-NvidiaDriver) {
     Log 'NVIDIA driver present'
     $smi = Get-NvidiaSmiPath
