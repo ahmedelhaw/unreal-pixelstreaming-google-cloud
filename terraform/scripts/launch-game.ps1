@@ -335,20 +335,30 @@ $appArgs = '__ARGS__'
 $wd = '__WORKDIR__'
 $stopFile = '__STOPFILE__'
 $log = '__LOGFILE__'
+$stderrLog = '__STDERRLOG__'
+$stderrTmp = '__STDERRTMP__'
 while ($true) {
   if (Test-Path $stopFile) { Start-Sleep -Seconds 10; continue }
   if ((Test-Path $log) -and ((Get-Item $log).Length -gt 20MB)) {
     Move-Item -Path $log -Destination "$log.1" -Force -ErrorAction SilentlyContinue
+  }
+  if ((Test-Path $stderrLog) -and ((Get-Item $stderrLog).Length -gt 20MB)) {
+    Move-Item -Path $stderrLog -Destination "$stderrLog.1" -Force -ErrorAction SilentlyContinue
   }
   $existing = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Select-Object -First 1
   if ($existing) {
     Add-Content -Path $log -Value "$(Get-Date -Format s) attached to running pid $($existing.Id)" -Encoding UTF8
     $existing.WaitForExit()
   } else {
-    $p = Start-Process -FilePath $exe -ArgumentList $appArgs -WorkingDirectory $wd -PassThru
+    Remove-Item -Path $stderrTmp -Force -ErrorAction SilentlyContinue
+    $p = Start-Process -FilePath $exe -ArgumentList $appArgs -WorkingDirectory $wd -RedirectStandardError $stderrTmp -PassThru
     Add-Content -Path $log -Value "$(Get-Date -Format s) started pid $($p.Id): $exe $appArgs" -Encoding UTF8
     $p.WaitForExit()
     Add-Content -Path $log -Value "$(Get-Date -Format s) exited with code $($p.ExitCode); restarting in 5 s" -Encoding UTF8
+    if ((Test-Path $stderrTmp) -and ((Get-Item $stderrTmp).Length -gt 0)) {
+      Add-Content -Path $stderrLog -Value "=== $(Get-Date -Format s) pid $($p.Id) exited with code $($p.ExitCode) ===" -Encoding UTF8
+      Get-Content -Path $stderrTmp -Tail 300 -ErrorAction SilentlyContinue | Add-Content -Path $stderrLog -Encoding UTF8
+    }
   }
   Start-Sleep -Seconds 5
 }
@@ -358,7 +368,9 @@ while ($true) {
         Replace('__ARGS__', (Escape-PsSingleQuoted $appArgs)).
         Replace('__WORKDIR__', (Escape-PsSingleQuoted $exe.DirectoryName)).
         Replace('__STOPFILE__', (Escape-PsSingleQuoted "$BaseDir\STOP")).
-        Replace('__LOGFILE__', (Escape-PsSingleQuoted "$Logs\unreal-runner.log"))
+        Replace('__LOGFILE__', (Escape-PsSingleQuoted "$Logs\unreal-runner.log")).
+        Replace('__STDERRLOG__', (Escape-PsSingleQuoted "$Logs\unreal-stderr.log")).
+        Replace('__STDERRTMP__', (Escape-PsSingleQuoted "$Logs\unreal-stderr.run.log"))
     Set-Content -Path $RunnerPath -Value $runnerContent -Encoding UTF8
 
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue

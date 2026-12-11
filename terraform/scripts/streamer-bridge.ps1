@@ -635,6 +635,9 @@ public class PixelStreamingVpcBridge
         const int maxBytes = 262144;
 
         string runnerPath = Path.Combine(_baseDir, "logs", "unreal-runner.log");
+        string stderrPath = Path.Combine(_baseDir, "logs", "unreal-stderr.log");
+        string stderrRunPath = Path.Combine(_baseDir, "logs", "unreal-stderr.run.log");
+        if (!File.Exists(stderrPath) && File.Exists(stderrRunPath)) stderrPath = stderrRunPath;
         string bridgePath = _logFile;
         string launcherPath = Path.Combine(_baseDir, "logs", "launcher.log");
         string bootstrapPath = Path.Combine(_baseDir, "logs", "bootstrap.log");
@@ -644,6 +647,7 @@ public class PixelStreamingVpcBridge
         {
             new { id = "runner", label = "Runner", available = File.Exists(runnerPath) },
             new { id = "crashes", label = "Crashes", available = true },
+            new { id = "stderr", label = "Stderr", available = File.Exists(stderrPath) },
             new { id = "bridge", label = "Bridge", available = File.Exists(bridgePath) },
             new { id = "launcher", label = "Launcher", available = File.Exists(launcherPath) },
             new { id = "bootstrap", label = "Bootstrap", available = File.Exists(bootstrapPath) },
@@ -669,6 +673,7 @@ public class PixelStreamingVpcBridge
         else
         {
             if (normalized == "runner") path = runnerPath;
+            else if (normalized == "stderr") path = stderrPath;
             else if (normalized == "bridge") path = bridgePath;
             else if (normalized == "launcher") path = launcherPath;
             else if (normalized == "bootstrap") path = bootstrapPath;
@@ -679,7 +684,7 @@ public class PixelStreamingVpcBridge
                 return serializer.Serialize(new
                 {
                     ok = false,
-                    error = "Invalid log source. Allowed: runner, crashes, bridge, launcher, bootstrap, unreal.",
+                    error = "Invalid log source. Allowed: runner, crashes, stderr, bridge, launcher, bootstrap, unreal.",
                     sources = sources
                 });
             }
