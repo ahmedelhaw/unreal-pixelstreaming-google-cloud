@@ -1,7 +1,9 @@
 import {
   LAUNCH_STEPS,
+  RESOLUTION_OPTIONS,
   availabilityHint,
   formatElapsed,
+  formatResolutionLabel,
   groupExperiences,
   launchMessage,
   launchStepIndex,
@@ -21,6 +23,7 @@ const REGIONS = [
 ];
 
 const REGION_STORAGE_KEY = 'ps_server_region';
+const RESOLUTION_STORAGE_KEY = 'ps_launch_resolution';
 // Search and filter chips only earn their space once the library is this large.
 const SEARCH_MIN_EXPERIENCES = 7;
 
@@ -28,6 +31,15 @@ function loadPinnedRegion() {
   try {
     const saved = localStorage.getItem(REGION_STORAGE_KEY) || '';
     return REGIONS.some((r) => r.id === saved) ? saved : '';
+  } catch {
+    return '';
+  }
+}
+
+function loadSelectedResolution() {
+  try {
+    const saved = (localStorage.getItem(RESOLUTION_STORAGE_KEY) || '').trim().toLowerCase();
+    return RESOLUTION_OPTIONS.some((opt) => opt.id === saved) ? saved : '';
   } catch {
     return '';
   }
@@ -43,6 +55,7 @@ const state = {
   onDemandMode: false,
   isAdmin: false,
   pinnedRegion: loadPinnedRegion(), // '' = automatic (closest available server)
+  selectedResolution: loadSelectedResolution(), // '' = experience default resolution
   regionStunEndpoints: {},
   regionPings: {},
   pingInProgress: false,
@@ -91,6 +104,10 @@ const els = {
   regionBtn: document.getElementById('region-btn'),
   regionBtnValue: document.getElementById('region-btn-value'),
   regionMenu: document.getElementById('region-menu'),
+  resolutionControl: document.getElementById('resolution-control'),
+  resolutionBtn: document.getElementById('resolution-btn'),
+  resolutionBtnValue: document.getElementById('resolution-btn-value'),
+  resolutionMenu: document.getElementById('resolution-menu'),
   searchWrap: document.getElementById('search-wrap'),
   searchInput: document.getElementById('search-input'),
   filterBar: document.getElementById('filter-bar'),
@@ -256,7 +273,11 @@ function updateHudExperienceSpecs() {
     state.negotiatedCodec && configured && state.negotiatedCodec !== configured
       ? `${state.negotiatedCodec} (auto-fallback)`
       : activeCodec;
-  const specsParts = [experience.resolution, codecLabel];
+  const activeResolution =
+    state.activeSession?.resolution ||
+    state.activeSession?.node?.activeResolution ||
+    experience.resolution;
+  const specsParts = [activeResolution, codecLabel];
   if (nodeLabel) specsParts.push(nodeLabel);
   els.hudExperienceSpecs.textContent = specsParts.filter(Boolean).join(' · ');
 }
@@ -587,8 +608,77 @@ function closeRegionMenu({ focusButton = false } = {}) {
   if (focusButton) els.regionBtn.focus();
 }
 
+function setSelectedResolution(resolutionId) {
+  const clean = String(resolutionId || '').trim().toLowerCase();
+  state.selectedResolution = RESOLUTION_OPTIONS.some((opt) => opt.id === clean) ? clean : '';
+  try {
+    if (state.selectedResolution) localStorage.setItem(RESOLUTION_STORAGE_KEY, state.selectedResolution);
+    else localStorage.removeItem(RESOLUTION_STORAGE_KEY);
+  } catch {
+    // Storage unavailable (private mode): the choice simply lasts for this visit.
+  }
+}
+
+function isResolutionMenuOpen() {
+  return Boolean(els.resolutionMenu) && !els.resolutionMenu.classList.contains('hidden');
+}
+
+function closeResolutionMenu({ focusButton = false } = {}) {
+  if (!els.resolutionMenu || !els.resolutionBtn) return;
+  els.resolutionMenu.classList.add('hidden');
+  els.resolutionBtn.setAttribute('aria-expanded', 'false');
+  if (focusButton) els.resolutionBtn.focus();
+}
+
+function openResolutionMenu() {
+  if (state.launch || !els.resolutionMenu || !els.resolutionBtn) return;
+  if (isRegionMenuOpen()) closeRegionMenu();
+  renderResolutionMenu();
+  els.resolutionMenu.classList.remove('hidden');
+  els.resolutionBtn.setAttribute('aria-expanded', 'true');
+  const current =
+    els.resolutionMenu.querySelector('[aria-checked="true"]') || els.resolutionMenu.querySelector('button');
+  current?.focus();
+}
+
+function renderResolutionMenu() {
+  if (!els.resolutionMenu) return;
+  const [autoOpt, ...presetOpts] = RESOLUTION_OPTIONS;
+  const renderOpt = (opt) => {
+    const checked = state.selectedResolution === opt.id;
+    const tagHtml = opt.tag ? `<span class="region-option-tag">${escapeHtml(opt.tag)}</span>` : '';
+    const rightHtml = opt.dims
+      ? `<span class="region-ping region-ping--muted">${escapeHtml(opt.dims)}</span>`
+      : '';
+    return `
+      <button type="button" role="menuitemradio" aria-checked="${checked}" class="region-option" data-resolution="${escapeHtml(opt.id)}">
+        <span class="region-option-check" aria-hidden="true"></span>
+        <span class="region-option-text">
+          <span class="region-option-main">${escapeHtml(opt.label)} ${tagHtml}</span>
+          <span class="region-option-sub">${escapeHtml(opt.hint)}</span>
+        </span>
+        ${rightHtml}
+      </button>`;
+  };
+  setHtml(
+    els.resolutionMenu,
+    `${renderOpt(autoOpt)}<div class="region-menu-sep" role="separator"></div>${presetOpts.map(renderOpt).join('')}`
+  );
+}
+
+function renderResolutionControl() {
+  if (!els.resolutionBtn || !els.resolutionBtnValue) return;
+  const locked = Boolean(state.launch);
+  els.resolutionBtn.disabled = locked;
+  if (locked && isResolutionMenuOpen()) closeResolutionMenu();
+  const current = RESOLUTION_OPTIONS.find((opt) => opt.id === state.selectedResolution) || RESOLUTION_OPTIONS[0];
+  els.resolutionBtnValue.textContent = current.shortLabel;
+  if (isResolutionMenuOpen()) renderResolutionMenu();
+}
+
 function openRegionMenu() {
   if (state.launch) return;
+  if (isResolutionMenuOpen()) closeResolutionMenu();
   renderRegionMenu();
   els.regionMenu.classList.remove('hidden');
   els.regionBtn.setAttribute('aria-expanded', 'true');
@@ -813,9 +903,13 @@ function renderLaunchDialog() {
 
   const movedRegion =
     job && job.requestedRegion && job.currentRegion && job.currentRegion !== job.requestedRegion;
-  els.launchServer.textContent = movedRegion
+  const serverText = movedRegion
     ? `Server: ${regionLabel(launch.region)} (no free server in ${getRegionMeta(job.requestedRegion).name})`
     : `Server: ${regionLabel(launch.region)}`;
+  const targetRes = launch.resolution || job?.resolution || '';
+  els.launchServer.textContent = targetRes
+    ? `${serverText} · Resolution: ${formatResolutionLabel(targetRes)}`
+    : serverText;
 
   setHtml(
     els.launchSteps,
@@ -918,6 +1012,7 @@ function adoptServerLaunch(active, notice = '') {
     gameId: active.gameId,
     title: experience.title || active.gameTitle || active.gameId,
     region: active.region || experience.region || state.serverRegion,
+    resolution: active.resolution || active.job?.resolution || '',
     experience,
     startedAt: Date.parse(active.startedAt) || Date.now(),
     reservationId: active.reservationId || '',
@@ -970,6 +1065,7 @@ function startJobPolling(jobId) {
         openPlayer(experience, {
           reservationId: job.reservationId || null,
           streamerId: job.streamerId,
+          resolution: job.resolution || launch.resolution || '',
           node: job.node || null,
         });
       } else if (job.state === 'failed') {
@@ -1008,11 +1104,13 @@ async function startLaunch(gameId) {
   }
 
   const region = experience.region || state.serverRegion;
+  const requestedResolution = state.selectedResolution || '';
   const launch = {
     kind: 'requesting',
     gameId: experience.id,
     title: experience.title,
     region,
+    resolution: requestedResolution || experience.resolution || '',
     experience,
     startedAt: Date.now(),
     reservationId: '',
@@ -1034,6 +1132,7 @@ async function startLaunch(gameId) {
         region,
         regionOrder: getLatencyOrderedRegions(region),
         regionPings: state.regionPings,
+        resolution: requestedResolution,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -1062,6 +1161,7 @@ async function startLaunch(gameId) {
       openPlayer(experience, {
         reservationId: data.reservationId || null,
         streamerId: data.streamerId,
+        resolution: data.resolution || launch.resolution || '',
         node: data.node || null,
       });
       return;
@@ -1071,6 +1171,7 @@ async function startLaunch(gameId) {
       launch.kind = 'cold_start';
       launch.jobId = data.jobId;
       launch.job = data.job || null;
+      launch.resolution = data.job?.resolution || launch.resolution;
       launch.lastStep = launchStepIndex('cold_start', data.job?.phase);
       launch.reservationId = data.reservationId || data.job?.reservationId || '';
       if (data.job?.createdAt) launch.startedAt = Date.parse(data.job.createdAt) || launch.startedAt;
@@ -1086,6 +1187,7 @@ async function startLaunch(gameId) {
       launch.reservationId = data.reservationId || '';
       launch.nodeKey = data.node?.key || '';
       launch.expectedStreamerId = data.expectedStreamerId || '';
+      launch.resolution = data.resolution || launch.resolution;
       launch.poolLabel = data.node?.poolLabel || '';
       if (data.node?.region) {
         launch.region = data.node.region;
@@ -1144,26 +1246,31 @@ function checkSwitchReady() {
 
   // Prefer the exact GPU node we were dispatched onto.
   const targetNode = state.nodes.find((n) => n.key === launch.nodeKey);
+  const resMatches = (node) =>
+    !launch.resolution || !node?.activeResolution || node.activeResolution === launch.resolution;
   if (
     targetNode &&
+    targetNode.status !== 'switching' &&
     targetNode.streamerId &&
     targetNode.playersCount === 0 &&
-    (targetNode.streamerId === launch.expectedStreamerId ||
-      (targetNode.activeGameId === launch.gameId && targetNode.status !== 'switching'))
+    resMatches(targetNode) &&
+    (targetNode.streamerId === launch.expectedStreamerId || targetNode.activeGameId === launch.gameId)
   ) {
     openPlayer(exp, {
       reservationId: launch.reservationId,
       streamerId: targetNode.streamerId,
+      resolution: launch.resolution || targetNode.activeResolution || '',
       node: targetNode,
     });
     return;
   }
 
-  // Fallback: the experience became ready on another free node.
-  if (exp.status === 'live' && exp.streamerId) {
+  // Fallback: the experience became ready on another free node at the requested resolution.
+  if (exp.status === 'live' && exp.streamerId && resMatches(exp.liveNode)) {
     openPlayer(exp, {
       reservationId: launch.reservationId,
       streamerId: exp.streamerId,
+      resolution: launch.resolution || exp.liveNode?.activeResolution || '',
       node: exp.liveNode || null,
     });
   }
@@ -1443,6 +1550,7 @@ function renderStatusPill(models) {
 
 function renderLibrary() {
   const models = buildCardModels();
+  renderResolutionControl();
   renderRegionControl();
   renderFilters(models);
   renderCards(models);
@@ -1645,6 +1753,32 @@ els.experiencesGrid.addEventListener('click', (e) => {
   startLaunch(btn.dataset.id);
 });
 
+els.resolutionBtn?.addEventListener('click', () => {
+  if (isResolutionMenuOpen()) closeResolutionMenu();
+  else openResolutionMenu();
+});
+
+els.resolutionMenu?.addEventListener('click', (e) => {
+  const option = e.target.closest('button');
+  if (!option || option.disabled) return;
+  setSelectedResolution(option.dataset.resolution || '');
+  closeResolutionMenu({ focusButton: true });
+  renderResolutionControl();
+});
+
+els.resolutionMenu?.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Home' && e.key !== 'End') return;
+  const items = [...els.resolutionMenu.querySelectorAll('button:not(:disabled)')];
+  if (items.length === 0) return;
+  e.preventDefault();
+  const idx = items.indexOf(document.activeElement);
+  let next = 0;
+  if (e.key === 'ArrowDown') next = idx < 0 ? 0 : (idx + 1) % items.length;
+  else if (e.key === 'ArrowUp') next = idx <= 0 ? items.length - 1 : idx - 1;
+  else if (e.key === 'End') next = items.length - 1;
+  items[next].focus();
+});
+
 els.regionBtn.addEventListener('click', () => {
   if (isRegionMenuOpen()) closeRegionMenu();
   else openRegionMenu();
@@ -1677,11 +1811,17 @@ els.regionMenu.addEventListener('keydown', (e) => {
 
 document.addEventListener('click', (e) => {
   if (isRegionMenuOpen() && !els.regionControl.contains(e.target)) closeRegionMenu();
+  if (isResolutionMenuOpen() && els.resolutionControl && !els.resolutionControl.contains(e.target)) {
+    closeResolutionMenu();
+  }
 });
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && isRegionMenuOpen()) {
     closeRegionMenu({ focusButton: true });
+  }
+  if (e.key === 'Escape' && isResolutionMenuOpen()) {
+    closeResolutionMenu({ focusButton: true });
   }
 });
 

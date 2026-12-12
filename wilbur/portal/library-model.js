@@ -5,6 +5,22 @@
 // as long as it adds no more than this much latency.
 export const WARM_PING_ALLOWANCE_MS = 50;
 
+export const RESOLUTION_OPTIONS = Object.freeze([
+  { id: '', label: 'Auto', shortLabel: 'Auto', hint: 'Experience default', tag: 'Default' },
+  { id: '960x540', label: '540p', shortLabel: '540p', hint: 'Very low bandwidth', dims: '960×540' },
+  { id: '1280x720', label: '720p HD', shortLabel: '720p', hint: 'Low bandwidth', dims: '1280×720' },
+  { id: '1600x900', label: '900p HD+', shortLabel: '900p', hint: 'Balanced', dims: '1600×900' },
+  { id: '1920x1080', label: '1080p Full HD', shortLabel: '1080p', hint: 'Standard', dims: '1920×1080' },
+  { id: '2560x1440', label: '1440p QHD', shortLabel: '1440p', hint: 'High bandwidth', dims: '2560×1440' },
+]);
+
+export function formatResolutionLabel(resolution) {
+  const clean = String(resolution || '').trim().toLowerCase();
+  const found = RESOLUTION_OPTIONS.find((opt) => opt.id === clean);
+  if (found) return found.dims ? `${found.shortLabel} (${found.dims})` : found.label;
+  return clean ? clean.replace('x', '×') : 'Auto';
+}
+
 const UNKNOWN_PING_MS = 99999;
 const LAUNCHABLE_STATUSES = new Set(['live', 'available', 'standby']);
 const WARM_STATUSES = new Set(['live', 'available']);

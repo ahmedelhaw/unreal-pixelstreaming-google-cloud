@@ -59,12 +59,14 @@ function Write-LaunchLog([string]$msg) {
     Write-Host $line
 }
 
-function Set-LauncherState([string]$activeId, [string]$switchingId, [string]$message, [string]$activeStreamer = '', [string]$switchingStreamer = '') {
+function Set-LauncherState([string]$activeId, [string]$switchingId, [string]$message, [string]$activeStreamer = '', [string]$switchingStreamer = '', [string]$activeRes = '', [string]$switchingRes = '') {
     $payload = @{
         activeGameId        = $activeId
         activeStreamerId    = $activeStreamer
+        activeResolution    = $activeRes
         switchingTo         = $switchingId
         switchingStreamerId = $switchingStreamer
+        switchingResolution = $switchingRes
         statusMessage       = $message
         updatedAt           = (Get-Date -Format o)
     } | ConvertTo-Json -Compress
@@ -113,13 +115,17 @@ if (-not $gcloudCmd) { throw 'gcloud CLI not found; required for authenticated G
 # Snapshot previous state so a no-op sync can avoid tearing down an already running Unreal build
 $prevActiveGameId = ''
 $prevActiveStreamerId = ''
+$prevActiveResolution = ''
 if (Test-Path $StatusPath) {
     try {
         $prevStatus = Get-Content -Raw $StatusPath | ConvertFrom-Json
         if ($prevStatus.activeGameId) { $prevActiveGameId = [string]$prevStatus.activeGameId }
         if ($prevStatus.activeStreamerId) { $prevActiveStreamerId = [string]$prevStatus.activeStreamerId }
+        if ($prevStatus.activeResolution) { $prevActiveResolution = [string]$prevStatus.activeResolution }
     } catch {}
 }
+
+if ($Resolution -notmatch '^[0-9]+x[0-9]+$') { $Resolution = '1920x1080' }
 
 $appDir       = "$Builds\$GameId"
 $stagingDir   = "$Builds\$GameId.staging"
@@ -129,11 +135,12 @@ $isZip        = $GcsUri -match '\.zip$'
 $alreadyRunningSame = (
     ($prevActiveGameId -eq $GameId) -and
     ((-not $prevActiveStreamerId) -or ($prevActiveStreamerId -eq $EffectiveStreamerId)) -and
+    ((-not $prevActiveResolution) -or ($prevActiveResolution -eq $Resolution)) -and
     (Test-Path $appDir) -and
     (Test-ProcessesUnder $appDir)
 )
 
-Set-LauncherState $(if ($alreadyRunningSame -and $SkipRestartIfUnchanged) { $prevActiveGameId } else { '' }) $GameId "Checking GCS source $GcsUri..." $(if ($alreadyRunningSame -and $SkipRestartIfUnchanged) { $prevActiveStreamerId } else { '' }) $EffectiveStreamerId
+Set-LauncherState $(if ($alreadyRunningSame -and $SkipRestartIfUnchanged) { $prevActiveGameId } else { '' }) $GameId "Checking GCS source $GcsUri..." $(if ($alreadyRunningSame -and $SkipRestartIfUnchanged) { $prevActiveStreamerId } else { '' }) $EffectiveStreamerId $(if ($alreadyRunningSame -and $SkipRestartIfUnchanged) { $prevActiveResolution } else { '' }) $Resolution
 
 try {
     if ($isZip) {
@@ -145,7 +152,7 @@ try {
 
         if (($currentSig -ne $buildSig) -or -not (Test-Path $appDir)) {
             Write-LaunchLog "Fetching zip build from GCS: $GcsUri (generation=$remoteGen)"
-            Set-LauncherState '' $GameId "Downloading $GameId from GCS..." '' $EffectiveStreamerId
+            Set-LauncherState '' $GameId "Downloading $GameId from GCS..." '' $EffectiveStreamerId '' $Resolution
 
             $zipPath = "$Dl\$GameId.zip"
             Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
@@ -155,7 +162,7 @@ try {
             }
 
             Write-LaunchLog "Extracting $zipPath to staging directory..."
-            Set-LauncherState '' $GameId "Extracting $GameId package..." '' $EffectiveStreamerId
+            Set-LauncherState '' $GameId "Extracting $GameId package..." '' $EffectiveStreamerId '' $Resolution
             if (Test-Path $stagingDir) { Remove-Item $stagingDir -Recurse -Force }
             New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
 
@@ -178,7 +185,7 @@ try {
         } else {
             Write-LaunchLog "Zip build '$GameId' already cached at current GCS generation ($remoteGen)."
             if ($SkipRestartIfUnchanged -and $alreadyRunningSame) {
-                Set-LauncherState $GameId '' "Up to date (GCS gen $remoteGen); kept running" $EffectiveStreamerId ''
+                Set-LauncherState $GameId '' "Up to date (GCS gen $remoteGen); kept running" $EffectiveStreamerId '' $Resolution ''
                 Write-LaunchLog "Skipped Unreal restart because build '$GameId' is already up to date and running."
                 exit 0
             }
@@ -194,12 +201,12 @@ try {
         }
 
         if ($SkipRestartIfUnchanged -and $alreadyRunningSame) {
-            Set-LauncherState $prevActiveGameId $GameId "Checking GCS changes for $GameId..." $prevActiveStreamerId $EffectiveStreamerId
+            Set-LauncherState $prevActiveGameId $GameId "Checking GCS changes for $GameId..." $prevActiveStreamerId $EffectiveStreamerId $prevActiveResolution $Resolution
             $dryOut = & $gcloudCmd.Source storage rsync $syncUri $appDir --recursive --delete-unmatched-destination-objects --checksums-only --dry-run 2>&1
             if ($LASTEXITCODE -eq 0) {
                 $pendingOps = @($dryOut | Where-Object { "$_" -match '(?i)\bWould\s+(copy|remove|delete|update)\b' })
                 if ($pendingOps.Count -eq 0) {
-                    Set-LauncherState $GameId '' "Up to date with GCS; kept running" $EffectiveStreamerId ''
+                    Set-LauncherState $GameId '' "Up to date with GCS; kept running" $EffectiveStreamerId '' $Resolution ''
                     Write-LaunchLog "GCS folder '$syncUri' has no changes; skipped Unreal restart."
                     exit 0
                 }
@@ -209,7 +216,7 @@ try {
             }
         }
 
-        Set-LauncherState '' $GameId "Syncing $GameId files from GCS..." '' $EffectiveStreamerId
+        Set-LauncherState '' $GameId "Syncing $GameId files from GCS..." '' $EffectiveStreamerId '' $Resolution
 
         # Stop any running Unreal process first so Windows releases locks on .exe/.dll/.pak files
         Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -276,17 +283,14 @@ try {
             default { 'AV1,H264,VP9,VP8' }
         }
         $codecArgs = "-PixelStreamingEncoderCodec=$Codec -PixelStreamingWebRTCNegotiateCodecs=true -PixelStreamingWebRTCCodecPreferences=$codecOrder"
-        # Prevent initial 1 Mbps/QP-51 startup flicker and 32+ Mbps/QP-12 jitter-buffer bloat unless overridden in ExtraArgs
-        $maxBitrate = if ($Codec -eq 'AV1') { 15000000 } else { 20000000 }
+        # Leave min/max WebRTC bitrates uncapped so BWE can adapt freely across player bandwidths and resolutions unless overridden in ExtraArgs
         $tuningDefaults = @(
-            @{ Flag = 'PixelStreamingWebRTCMinBitrate';   Arg = '-PixelStreamingWebRTCMinBitrate=4000000' },
             @{ Flag = 'PixelStreamingWebRTCStartBitrate'; Arg = '-PixelStreamingWebRTCStartBitrate=10000000' },
-            @{ Flag = 'PixelStreamingWebRTCMaxBitrate';   Arg = "-PixelStreamingWebRTCMaxBitrate=$maxBitrate" },
             @{ Flag = 'PixelStreamingEncoderMinQuality';  Arg = '-PixelStreamingEncoderMinQuality=30' },
             @{ Flag = 'PixelStreamingEncoderMaxQuality';  Arg = '-PixelStreamingEncoderMaxQuality=68' }
         )
         $defaultTuningStr = ($tuningDefaults | Where-Object { $ExtraArgs -notmatch [regex]::Escape($_.Flag) } | ForEach-Object { $_.Arg }) -join ' '
-        Write-LaunchLog "Detected PixelStreaming2 plugin; codec preference=$codecOrder (maxBitrate=$maxBitrate)."
+        Write-LaunchLog "Detected PixelStreaming2 plugin; codec preference=$codecOrder (resolution=$Resolution, bitrate=uncapped)."
     } else {
         $urlArg = '-PixelStreamingURL=ws://127.0.0.1:8888'
         $codecArgs = "-PixelStreamingEncoderCodec=$Codec -PixelStreamingNegotiateCodecs=true"
@@ -387,8 +391,8 @@ while ($true) {
     Register-ScheduledTask -TaskName $TaskName -Action $action -Settings $settings -Principal $principal -Force | Out-Null
     Start-ScheduledTask -TaskName $TaskName
 
-    Set-LauncherState $GameId '' "Running $($exe.Name) ($Resolution, $Codec)" $EffectiveStreamerId ''
-    Write-LaunchLog "Started $GameId ($($exe.Name)) as streamer '$EffectiveStreamerId'"
+    Set-LauncherState $GameId '' "Running $($exe.Name) ($Resolution, $Codec)" $EffectiveStreamerId '' $Resolution ''
+    Write-LaunchLog "Started $GameId ($($exe.Name)) as streamer '$EffectiveStreamerId' at $Resolution"
 } catch {
     Write-LaunchLog "ERROR: $($_.Exception.Message)"
     Set-LauncherState '' '' "Error launching ${GameId}: $($_.Exception.Message)" '' ''

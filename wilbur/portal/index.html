@@ -65,6 +65,30 @@
           </div>
 
           <div class="controls">
+            <div id="resolution-control" class="region-control">
+              <button
+                id="resolution-btn"
+                type="button"
+                class="region-btn"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                aria-controls="resolution-menu"
+                title="Stream resolution passed to the GPU server on launch. Lower resolutions use less bandwidth."
+              >
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                  <line x1="8" y1="21" x2="16" y2="21"></line>
+                  <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
+                <span class="region-btn-label">Resolution</span>
+                <span id="resolution-btn-value" class="region-btn-value">Auto</span>
+                <svg class="region-btn-caret" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>
+              <div id="resolution-menu" class="region-menu hidden" role="menu" aria-label="Launch resolution"></div>
+            </div>
+
             <div id="region-control" class="region-control">
               <button
                 id="region-btn"

@@ -288,8 +288,10 @@ public class PixelStreamingVpcBridge
 
         string activeGameId = "";
         string activeStreamerId = "";
+        string activeResolution = "";
         string switchingTo = "";
         string switchingStreamerId = "";
+        string switchingResolution = "";
         string statusMessage = "Ready";
         string statusUpdatedAt = "";
         string statusFile = Path.Combine(_baseDir, "state", "launcher-status.json");
@@ -302,8 +304,10 @@ public class PixelStreamingVpcBridge
                 {
                     if (parsed.ContainsKey("activeGameId") && parsed["activeGameId"] != null) activeGameId = parsed["activeGameId"].ToString();
                     if (parsed.ContainsKey("activeStreamerId") && parsed["activeStreamerId"] != null) activeStreamerId = parsed["activeStreamerId"].ToString();
+                    if (parsed.ContainsKey("activeResolution") && parsed["activeResolution"] != null) activeResolution = parsed["activeResolution"].ToString();
                     if (parsed.ContainsKey("switchingTo") && parsed["switchingTo"] != null) switchingTo = parsed["switchingTo"].ToString();
                     if (parsed.ContainsKey("switchingStreamerId") && parsed["switchingStreamerId"] != null) switchingStreamerId = parsed["switchingStreamerId"].ToString();
+                    if (parsed.ContainsKey("switchingResolution") && parsed["switchingResolution"] != null) switchingResolution = parsed["switchingResolution"].ToString();
                     if (parsed.ContainsKey("statusMessage") && parsed["statusMessage"] != null) statusMessage = parsed["statusMessage"].ToString();
                     if (parsed.ContainsKey("updatedAt") && parsed["updatedAt"] != null) statusUpdatedAt = parsed["updatedAt"].ToString();
                 }
@@ -336,8 +340,10 @@ public class PixelStreamingVpcBridge
             poolName = _poolName,
             activeGameId = activeGameId,
             activeStreamerId = activeStreamerId,
+            activeResolution = activeResolution,
             switchingTo = switchingTo,
             switchingStreamerId = switchingStreamerId,
+            switchingResolution = switchingResolution,
             statusMessage = statusMessage,
             statusUpdatedAt = statusUpdatedAt,
             launcherRunning = launcherRunning,
@@ -770,7 +776,7 @@ public class PixelStreamingVpcBridge
             }
             _activeLaunchProc = Process.Start(psi);
         }
-        Log("Triggered build " + (skipRestartIfUnchanged ? "sync" : "switch") + " to " + gameId + " as streamer " + streamerId + " (" + gcsUri + ")");
+        Log("Triggered build " + (skipRestartIfUnchanged ? "sync" : "switch") + " to " + gameId + " as streamer " + streamerId + " at " + resolution + " (" + gcsUri + ")");
         return true;
     }
 

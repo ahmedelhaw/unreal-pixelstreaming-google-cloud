@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  RESOLUTION_OPTIONS,
   WARM_PING_ALLOWANCE_MS,
   availabilityHint,
   formatElapsed,
+  formatResolutionLabel,
   groupExperiences,
   isFirstTimeServer,
   isLaunchable,
@@ -298,4 +300,15 @@ test('probeRegionLatency falls back to /api/ping only for serverRegion when STUN
   });
   assert.equal(remoteMs, null);
   assert.equal(fallbackCalled, 1);
+});
+
+test('RESOLUTION_OPTIONS and formatResolutionLabel cover expected presets', () => {
+  assert.deepEqual(
+    RESOLUTION_OPTIONS.map((o) => o.id),
+    ['', '960x540', '1280x720', '1600x900', '1920x1080', '2560x1440']
+  );
+  assert.equal(formatResolutionLabel(''), 'Auto');
+  assert.equal(formatResolutionLabel('1280x720'), '720p (1280×720)');
+  assert.equal(formatResolutionLabel('1920X1080'), '1080p (1920×1080)');
+  assert.equal(formatResolutionLabel('3840x2160'), '3840×2160');
 });

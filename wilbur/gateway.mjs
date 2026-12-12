@@ -10,6 +10,11 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { ABANDONED_JOB_TIMEOUT_MS, blocksNewLaunch, findActiveLaunch, isJobAbandoned } from './launch-guard.mjs';
 import { createActivityLog, toClientActivity } from './activity-log.mjs';
 import { HEARTBEAT_MS, createStateSync, mergeActivity, mergeSessions, mergeUserLists } from './portal-state.mjs';
+import {
+  doesNodeMatchResolution,
+  extractResolutionFromStatus,
+  normalizeRequestedResolution,
+} from './resolution.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORTAL_DIR = path.join(__dirname, 'portal');
@@ -685,8 +690,10 @@ function startGpuBridgeLoop(target) {
     unrealConnected: false,
     activeGameId: '',
     activeStreamerId: '',
+    activeResolution: '',
     switchingTo: '',
     switchingStreamerId: '',
+    switchingResolution: '',
     statusMessage: initialBaseUrl ? 'Connecting to GPU VM...' : 'Standby (on-demand)',
     gpuName: target.gpuLabel || '',
     lastSeen: null,
@@ -735,11 +742,18 @@ function startGpuBridgeLoop(target) {
         state.unrealConnected = Boolean(data.unrealConnected);
         state.activeGameId = data.activeGameId || '';
         state.activeStreamerId = data.activeStreamerId || '';
+        const parsedRes = extractResolutionFromStatus(data);
+        if (parsedRes) {
+          state.activeResolution = parsedRes;
+        } else if (!state.activeGameId) {
+          state.activeResolution = '';
+        }
         state.gpuName = data.gpuName || target.gpuLabel || '';
         state.lastSeen = new Date().toISOString();
         const remoteUpdatedAt = data.statusUpdatedAt || '';
         const remoteMsg = data.statusMessage || 'Ready';
         const remoteSwitching = data.switchingTo || '';
+        const remoteSwitchingRes = data.switchingResolution || '';
         const launcherRunning = Boolean(data.launcherRunning);
 
         if (remoteSwitching || launcherRunning) {
@@ -747,6 +761,7 @@ function startGpuBridgeLoop(target) {
           state.switchGraceUntil = 0;
           state.switchingTo = remoteSwitching || state.switchingTo;
           state.switchingStreamerId = data.switchingStreamerId || state.switchingStreamerId;
+          state.switchingResolution = remoteSwitchingRes || state.switchingResolution;
           state.statusMessage = remoteMsg;
         } else if (now < (state.switchGraceUntil || 0)) {
           // Protect the node during the 1-3s handoff before launch-game.ps1 writes launcher-status.json,
@@ -759,12 +774,14 @@ function startGpuBridgeLoop(target) {
             state.switchGraceUntil = 0;
             state.switchingTo = '';
             state.switchingStreamerId = '';
+            state.switchingResolution = '';
             state.statusMessage = remoteMsg;
           }
         } else {
           state.switchGraceUntil = 0;
           state.switchingTo = '';
           state.switchingStreamerId = '';
+          state.switchingResolution = '';
           state.statusMessage = remoteMsg;
         }
         if (remoteUpdatedAt) state.lastStatusUpdatedAt = remoteUpdatedAt;
@@ -949,6 +966,12 @@ function streamerMatchesGame(node, liveStreamer, gameId) {
   return false;
 }
 
+function streamerMatchesGameAndResolution(node, liveStreamer, gameId, targetResolution = '') {
+  if (!streamerMatchesGame(node, liveStreamer, gameId)) return false;
+  if (!targetResolution) return true;
+  return doesNodeMatchResolution(node.activeResolution, targetResolution);
+}
+
 function snapshotNodes(liveStreamers, userEmail = '') {
   const now = Date.now();
   const streamerById = new Map(liveStreamers.map((s) => [s.id, s]));
@@ -1015,7 +1038,15 @@ function snapshotNodes(liveStreamers, userEmail = '') {
           node.reservation = null;
         }
       } else if (node.reservation.state === 'switching') {
-        const readyForGame = streamerMatchesGame(node, liveStreamer, node.reservation.gameId);
+        const switchSettled = !node.switchingTo && now >= (node.switchGraceUntil || 0);
+        const readyForGame =
+          switchSettled &&
+          streamerMatchesGameAndResolution(
+            node,
+            liveStreamer,
+            node.reservation.gameId,
+            node.reservation.resolution || ''
+          );
         if (readyForGame) {
           if (playersCount > 0) {
             node.reservation = null;
@@ -1079,7 +1110,9 @@ function snapshotNodes(liveStreamers, userEmail = '') {
       unrealConnected: node.unrealConnected,
       lastSeen: node.lastSeen,
       activeGameId: inferredGameId,
+      activeResolution: node.activeResolution || '',
       switchingTo: node.switchingTo || (activeReservation?.state === 'switching' ? activeReservation.gameId : ''),
+      switchingResolution: node.switchingResolution || (activeReservation?.state === 'switching' ? activeReservation.resolution || '' : ''),
       statusMessage: node.statusMessage,
       liveStreamer,
       streamerId: liveStreamer?.id || '',
@@ -1126,12 +1159,18 @@ function getEligibleSnapshotsForGame(game, snapshots, requestedRegion = '') {
   return { preferred: [], overflow: [], all: [] };
 }
 
-function pickBestFreeNodeInTier(tierSnapshots, game) {
+function pickBestFreeNodeInTier(tierSnapshots, game, targetResolution = '') {
   const freeNodes = tierSnapshots.filter((s) => s.isFree);
   if (freeNodes.length === 0) return null;
 
-  const alreadyLive = freeNodes.find((s) => streamerMatchesGame(s.node, s.liveStreamer, game.id));
-  if (alreadyLive) return { snap: alreadyLive, needsSwitch: false };
+  const alreadyLiveExact = freeNodes.find((s) =>
+    streamerMatchesGameAndResolution(s.node, s.liveStreamer, game.id, targetResolution)
+  );
+  if (alreadyLiveExact) return { snap: alreadyLiveExact, needsSwitch: false };
+
+  // Prefer a free node already running this game at a different resolution (build already cached on disk).
+  const alreadyLiveSameGame = freeNodes.find((s) => streamerMatchesGame(s.node, s.liveStreamer, game.id));
+  if (alreadyLiveSameGame) return { snap: alreadyLiveSameGame, needsSwitch: true };
 
   const completelyIdle = freeNodes.find((s) => !s.liveStreamer);
   if (completelyIdle) return { snap: completelyIdle, needsSwitch: true };
@@ -1158,7 +1197,9 @@ function serializeNodeSummary(snap, includeAdminDetails = false) {
     defaultGameId: snap.defaultGameId || '',
     status: snap.status,
     activeGameId: snap.activeGameId,
+    activeResolution: snap.activeResolution || '',
     switchingTo: snap.switchingTo,
+    switchingResolution: snap.switchingResolution || '',
     streamerId: snap.streamerId,
     playersCount: snap.playersCount,
   };
@@ -1192,7 +1233,7 @@ function serializeNodeSummary(snap, includeAdminDetails = false) {
 async function triggerSwitchOnNode(
   node,
   game,
-  { userEmail = '', isOverflow = false, reservationId = null, skipRestartIfUnchanged = false } = {}
+  { userEmail = '', isOverflow = false, reservationId = null, skipRestartIfUnchanged = false, resolution = '' } = {}
 ) {
   const gcsUri = resolveGameGcsUri(game);
   if (!gcsUri) {
@@ -1205,6 +1246,7 @@ async function triggerSwitchOnNode(
   }
 
   const expectedStreamerId = `${game.id}--${node.key}`;
+  const effectiveResolution = resolution || game.resolution || '1920x1080';
   const prevUpdatedAt = node.lastStatusUpdatedAt || '';
   const prevStatusMsg = node.statusMessage || '';
 
@@ -1220,7 +1262,7 @@ async function triggerSwitchOnNode(
         gameId: game.id,
         streamerId: expectedStreamerId,
         gcsUri,
-        resolution: game.resolution || '1920x1080',
+        resolution: effectiveResolution,
         codec: game.codec || 'AV1',
         extraArgs: game.extra_args || '',
         skipRestartIfUnchanged: Boolean(skipRestartIfUnchanged),
@@ -1247,10 +1289,11 @@ async function triggerSwitchOnNode(
     node.switchGraceUntil = Date.now() + 15_000;
     node.switchingTo = game.id;
     node.switchingStreamerId = expectedStreamerId;
+    node.switchingResolution = effectiveResolution;
     node.statusMessage = skipRestartIfUnchanged
       ? `Syncing ${game.title || game.id} from GCS on ${node.poolLabel}...`
-      : `Launching ${game.title || game.id} on ${node.poolLabel}${overflowNote}...`;
-    return { expectedStreamerId, overflowNote, reservationId, userEmail };
+      : `Launching ${game.title || game.id} (${effectiveResolution}) on ${node.poolLabel}${overflowNote}...`;
+    return { expectedStreamerId, overflowNote, reservationId, userEmail, resolution: effectiveResolution };
   } finally {
     node.switchInFlight = false;
   }
@@ -1385,7 +1428,7 @@ async function gceWaitZoneOperation(zone, opName, { maxWaitMs = 120_000 } = {}) 
   return { ok: false, reason: 'OPERATION_TIMEOUT', detail: `Timed out waiting for GCE operation ${opName} in ${zone}` };
 }
 
-async function gceInsertInstance(node, game, { spot = true } = {}) {
+async function gceInsertInstance(node, game, { spot = true, resolution = '' } = {}) {
   let scripts;
   try {
     scripts = await fetchVmBootstrapScripts();
@@ -1396,7 +1439,7 @@ async function gceInsertInstance(node, game, { spot = true } = {}) {
   const launchGame = game || GAMES_CATALOG.find((g) => g.id === node.defaultGameId) || GAMES_CATALOG[0];
   const gameId = launchGame?.id || node.defaultGameId || 'unreal-demo';
   const gcsUri = resolveGameGcsUri(launchGame || {}) || node.defaultGameGcsUri || '';
-  const resolution = launchGame?.resolution || node.defaultGameResolution || '1920x1080';
+  const effectiveResolution = resolution || launchGame?.resolution || node.defaultGameResolution || '1920x1080';
   const codec = launchGame?.codec || node.defaultGameCodec || 'H264';
   const extraArgs = launchGame?.extra_args || node.defaultGameExtraArgs || '';
 
@@ -1473,7 +1516,7 @@ async function gceInsertInstance(node, game, { spot = true } = {}) {
         { key: 'ps-builds-bucket', value: UNREAL_BUILDS_BUCKET },
         { key: 'ps-default-game-id', value: gameId },
         { key: 'ps-unreal-gcs-uri', value: gcsUri },
-        { key: 'ps-unreal-resolution', value: resolution },
+        { key: 'ps-unreal-resolution', value: effectiveResolution },
         { key: 'ps-unreal-codec', value: codec },
         { key: 'ps-unreal-extra-args', value: extraArgs },
       ],
@@ -1607,6 +1650,7 @@ function serializeActiveLaunch(active) {
     gameId: active.gameId,
     gameTitle: game?.title || active.gameTitle || active.gameId,
     region: active.region || SERVER_REGION,
+    resolution: active.resolution || '',
     reservationId: active.reservationId || '',
     nodeKey: active.nodeKey || '',
     startedAt: new Date(active.startedAt || Date.now()).toISOString(),
@@ -1678,6 +1722,7 @@ function serializeDispatchJob(job) {
     phase: job.phase,
     message: job.message,
     requestedRegion: job.requestedRegion,
+    resolution: job.resolution || '',
     currentRegion: job.currentRegion,
     currentZone: job.currentZone,
     currentNodeKey: job.currentNodeKey,
@@ -1768,7 +1813,7 @@ async function runColdStartDispatchJob(job, game, candidates, user, ip) {
               message: `Trying ${modeLabel} ${node.machineType} in ${node.zone} (first-time 100GB VM creation)...`,
             });
 
-            const ins = await gceInsertInstance(node, game, { spot: mode === 'spot' });
+            const ins = await gceInsertInstance(node, game, { spot: mode === 'spot', resolution: job.resolution });
             if (ins.ok) {
               startedOk = true;
               activeAttempt.status = 'booting';
@@ -1894,6 +1939,7 @@ async function runColdStartDispatchJob(job, game, candidates, user, ip) {
           userEmail: user.email,
           gameId: game.id,
           expectedStreamerId,
+          resolution: job.resolution || '',
           state: 'switching',
           overflow: node.region !== job.requestedRegion,
           createdAt: Date.now(),
@@ -1946,12 +1992,19 @@ async function runColdStartDispatchJob(job, game, candidates, user, ip) {
           if (job.cancelled) break;
           const { snapshots } = snapshotNodes(liveStreamers, user.email);
           const snap = snapshots.find((s) => s.key === node.key);
-          if (snap && streamerMatchesGame(snap.node, snap.liveStreamer, game.id) && snap.playersCount === 0) {
+          const switchSettled = !node.switchingTo && Date.now() >= (node.switchGraceUntil || 0);
+          if (
+            snap &&
+            switchSettled &&
+            streamerMatchesGameAndResolution(snap.node, snap.liveStreamer, game.id, job.resolution || '') &&
+            snap.playersCount === 0
+          ) {
             snap.node.reservation = {
               id: job.reservationId,
               userEmail: user.email,
               gameId: game.id,
               expectedStreamerId: snap.streamerId,
+              resolution: job.resolution || snap.activeResolution || '',
               state: 'connecting',
               overflow: node.region !== job.requestedRegion,
               createdAt: Date.now(),
@@ -1959,7 +2012,7 @@ async function runColdStartDispatchJob(job, game, candidates, user, ip) {
             };
             if (activeAttempt) {
               activeAttempt.status = 'ready';
-              activeAttempt.detail = `Streaming ${game.title || game.id}`;
+              activeAttempt.detail = `Streaming ${game.title || game.id}${job.resolution ? ` (${job.resolution})` : ''}`;
             }
             touch({
               state: 'ready',
@@ -1971,13 +2024,21 @@ async function runColdStartDispatchJob(job, game, candidates, user, ip) {
             return;
           }
 
-          if (!switchSent && !node.switchingTo && node.activeGameId && node.activeGameId !== game.id) {
+          const needsGameSwitch = Boolean(node.activeGameId && node.activeGameId !== game.id);
+          const needsResSwitch = Boolean(
+            node.activeGameId === game.id &&
+              job.resolution &&
+              node.activeResolution &&
+              !doesNodeMatchResolution(node.activeResolution, job.resolution)
+          );
+          if (!switchSent && !node.switchingTo && (needsGameSwitch || needsResSwitch)) {
             switchSent = true;
             try {
               await triggerSwitchOnNode(node, game, {
                 userEmail: user.email,
                 isOverflow: node.region !== job.requestedRegion,
                 reservationId: job.reservationId,
+                resolution: job.resolution,
               });
             } catch (err) {
               console.warn(`[cold-start:${node.key}] /switch error: ${err.message}`);
@@ -2075,8 +2136,17 @@ if (GCP_PROJECT_ID) {
   }
 }
 
-async function dispatchExperience(game, user, req, requestedRegion = '', regionOrder = [], regionPings = {}) {
+async function dispatchExperience(
+  game,
+  user,
+  req,
+  requestedRegion = '',
+  regionOrder = [],
+  regionPings = {},
+  requestedResolution = ''
+) {
   const gcsUri = resolveGameGcsUri(game);
+  const targetResolution = requestedResolution || game.resolution || '1920x1080';
   const ip = getClientIp(req);
   const liveStreamers = await fetchWilburStreamers();
   const { snapshots } = snapshotNodes(liveStreamers, user.email);
@@ -2125,17 +2195,19 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
   }
 
   // 1. Idempotency: if this user already holds a reservation for this experience (in any
-  //    region), reuse it.
+  //    region), reuse it unless they are now asking for a different resolution on a ready node.
   const existingMine = snapshots.find(
     (s) => s.online && s.reservedByMe && s.reservation?.gameId === game.id
   );
   if (existingMine) {
     if (
       existingMine.playersCount === 0 &&
-      streamerMatchesGame(existingMine.node, existingMine.liveStreamer, game.id)
+      existingMine.node.reservation.state !== 'switching' &&
+      streamerMatchesGameAndResolution(existingMine.node, existingMine.liveStreamer, game.id, targetResolution)
     ) {
       existingMine.node.reservation.state = 'connecting';
       existingMine.node.reservation.expectedStreamerId = existingMine.streamerId;
+      existingMine.node.reservation.resolution = targetResolution;
       existingMine.node.reservation.expiresAt = now + CONNECT_RESERVATION_TTL_MS;
       return {
         httpStatus: 200,
@@ -2144,32 +2216,42 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
           status: 'ready',
           gameId: game.id,
           streamerId: existingMine.streamerId,
+          resolution: targetResolution,
           reservationId: existingMine.node.reservation.id,
           node: serializeNodeSummary(existingMine),
           overflow: Boolean(existingMine.node.reservation.overflow),
         },
       };
     }
-    return {
-      httpStatus: 202,
-      body: {
-        ok: true,
-        status: 'switching',
-        gameId: game.id,
-        expectedStreamerId: existingMine.node.reservation.expectedStreamerId,
-        reservationId: existingMine.node.reservation.id,
-        node: serializeNodeSummary(existingMine),
-        overflow: Boolean(existingMine.node.reservation.overflow),
-        message: existingMine.statusMessage || `Launching ${game.title || game.id} on ${existingMine.poolLabel}...`,
-      },
-    };
+    if (existingMine.node.reservation.state === 'switching') {
+      return {
+        httpStatus: 202,
+        body: {
+          ok: true,
+          status: 'switching',
+          gameId: game.id,
+          expectedStreamerId: existingMine.node.reservation.expectedStreamerId,
+          resolution: existingMine.node.reservation.resolution || targetResolution,
+          reservationId: existingMine.node.reservation.id,
+          node: serializeNodeSummary(existingMine),
+          overflow: Boolean(existingMine.node.reservation.overflow),
+          message: existingMine.statusMessage || `Launching ${game.title || game.id} on ${existingMine.poolLabel}...`,
+        },
+      };
+    }
+    // Existing 'connecting' reservation has a different resolution than requested: release it so
+    // the node can be switched cleanly to the newly requested resolution.
+    existingMine.node.reservation = null;
+    existingMine.reservation = null;
+    existingMine.reservedByMe = false;
+    existingMine.isFree = existingMine.online && existingMine.playersCount === 0 && !existingMine.isSwitching;
   }
 
   // 2. Select best free node: preferred pool first, then overflow pool if enabled.
-  let chosen = pickBestFreeNodeInTier(eligible.preferred, game);
+  let chosen = pickBestFreeNodeInTier(eligible.preferred, game, targetResolution);
   let isOverflow = false;
   if (!chosen && eligible.overflow.length > 0) {
-    chosen = pickBestFreeNodeInTier(eligible.overflow, game);
+    chosen = pickBestFreeNodeInTier(eligible.overflow, game, targetResolution);
     isOverflow = Boolean(chosen);
   }
 
@@ -2202,6 +2284,7 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
           phase: 'selecting',
           message: `Allocating GPU starting in ${regionFilter || candidates[0].region}...`,
           requestedRegion: regionFilter || candidates[0].region,
+          resolution: targetResolution,
           regionPings,
           currentRegion: '',
           currentZone: '',
@@ -2276,6 +2359,7 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
       userEmail: user.email,
       gameId: game.id,
       expectedStreamerId: snap.streamerId,
+      resolution: targetResolution,
       state: 'connecting',
       overflow: isOverflow,
       createdAt: now,
@@ -2288,14 +2372,14 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
       userRec.lastNodeKey = snap.key;
     }
     console.log(
-      `[dispatch] Assigned ${snap.key} (${snap.poolLabel}${isOverflow ? ', overflow' : ''}) -> ${user.email} for ${game.id} (instant: ${snap.streamerId})`
+      `[dispatch] Assigned ${snap.key} (${snap.poolLabel}${isOverflow ? ', overflow' : ''}) -> ${user.email} for ${game.id} at ${targetResolution} (instant: ${snap.streamerId})`
     );
     recordAudit('dispatch_ready', {
       severity: 'dispatch',
       email: user.email,
       ip,
-      message: `Dispatched ${game.title || game.id} -> ${snap.name} (${snap.poolLabel}${isOverflow ? ', overflow' : ''})`,
-      meta: { gameId: game.id, nodeKey: snap.key, streamerId: snap.streamerId, overflow: isOverflow },
+      message: `Dispatched ${game.title || game.id} (${targetResolution}) -> ${snap.name} (${snap.poolLabel}${isOverflow ? ', overflow' : ''})`,
+      meta: { gameId: game.id, nodeKey: snap.key, streamerId: snap.streamerId, resolution: targetResolution, overflow: isOverflow },
     });
     return {
       httpStatus: 200,
@@ -2304,6 +2388,7 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
         status: 'ready',
         gameId: game.id,
         streamerId: snap.streamerId,
+        resolution: targetResolution,
         reservationId,
         node: serializeNodeSummary(snap),
         overflow: isOverflow,
@@ -2330,6 +2415,7 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
     userEmail: user.email,
     gameId: game.id,
     expectedStreamerId,
+    resolution: targetResolution,
     state: 'switching',
     overflow: isOverflow,
     createdAt: now,
@@ -2341,6 +2427,7 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
       userEmail: user.email,
       isOverflow,
       reservationId,
+      resolution: targetResolution,
     });
     if (userRec) {
       userRec.dispatchCount += 1;
@@ -2349,14 +2436,14 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
       userRec.lastNodeKey = snap.key;
     }
     console.log(
-      `[dispatch] Switching ${snap.key} (${snap.poolLabel}${overflowNote}) -> ${game.id} (${expectedStreamerId}) for ${user.email}`
+      `[dispatch] Switching ${snap.key} (${snap.poolLabel}${overflowNote}) -> ${game.id} at ${targetResolution} (${expectedStreamerId}) for ${user.email}`
     );
     recordAudit('dispatch_switch', {
       severity: 'dispatch',
       email: user.email,
       ip,
-      message: `Switching ${snap.name} (${snap.poolLabel}${overflowNote}) to ${game.title || game.id}`,
-      meta: { gameId: game.id, nodeKey: snap.key, expectedStreamerId, overflow: isOverflow },
+      message: `Switching ${snap.name} (${snap.poolLabel}${overflowNote}) to ${game.title || game.id} (${targetResolution})`,
+      meta: { gameId: game.id, nodeKey: snap.key, expectedStreamerId, resolution: targetResolution, overflow: isOverflow },
     });
 
     return {
@@ -2366,6 +2453,7 @@ async function dispatchExperience(game, user, req, requestedRegion = '', regionO
         status: 'switching',
         gameId: game.id,
         expectedStreamerId,
+        resolution: targetResolution,
         reservationId,
         node: serializeNodeSummary(snap),
         overflow: isOverflow,
@@ -3760,8 +3848,23 @@ const server = http.createServer(async (req, res) => {
     const requestedRegion = String(body?.region || parsedUrl.searchParams.get('region') || '').trim();
     const regionOrder = Array.isArray(body?.regionOrder) ? body.regionOrder.map((r) => String(r).trim()).filter(Boolean) : [];
     const regionPings = body?.regionPings && typeof body.regionPings === 'object' ? body.regionPings : {};
+    const rawResolution = body?.resolution ?? parsedUrl.searchParams.get('resolution') ?? '';
+    const resCheck = normalizeRequestedResolution(rawResolution, game.resolution || '1920x1080');
+    if (!resCheck.ok) {
+      res.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ ok: false, error: resCheck.error }));
+      return;
+    }
 
-    const result = await dispatchExperience(game, user, req, requestedRegion, regionOrder, regionPings);
+    const result = await dispatchExperience(
+      game,
+      user,
+      req,
+      requestedRegion,
+      regionOrder,
+      regionPings,
+      resCheck.resolution
+    );
     res.writeHead(result.httpStatus, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(result.body));
     return;

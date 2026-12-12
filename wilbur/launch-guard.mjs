@@ -24,6 +24,7 @@ export function findActiveLaunch({ email, jobs = [], nodes = [], now = Date.now(
         region: job.currentRegion || job.requestedRegion || '',
         reservationId: job.reservationId || '',
         nodeKey: job.currentNodeKey || '',
+        resolution: job.resolution || '',
         startedAt: job.createdAt || now,
       };
     }
@@ -41,6 +42,7 @@ export function findActiveLaunch({ email, jobs = [], nodes = [], now = Date.now(
         reservationId: r.id || '',
         nodeKey: node.key || '',
         expectedStreamerId: r.expectedStreamerId || '',
+        resolution: r.resolution || '',
         startedAt: r.createdAt || now,
       };
     }
