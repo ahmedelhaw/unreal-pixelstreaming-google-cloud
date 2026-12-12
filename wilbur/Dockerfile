@@ -80,6 +80,7 @@ COPY gateway.mjs /app/gateway/gateway.mjs
 COPY launch-guard.mjs /app/gateway/launch-guard.mjs
 COPY activity-log.mjs /app/gateway/activity-log.mjs
 COPY portal-state.mjs /app/gateway/portal-state.mjs
+COPY resolution.mjs /app/gateway/resolution.mjs
 COPY portal /app/gateway/portal
 
 RUN mkdir -p /tmp/wilbur-logs && chown -R node:node /app /tmp/wilbur-logs
